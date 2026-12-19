@@ -53,7 +53,7 @@ export function SiteMetaEditor({ initialTags }: { initialTags: SiteMetaTag[] }) 
                 placeholder="google-site-verification"
                 required
                 maxLength={128}
-                pattern="[a-zA-Z][a-zA-Z0-9:._\-]*"
+                pattern="[a-zA-Z0-9][a-zA-Z0-9:._\-]*"
               />
             </label>
             <label className="col-start-1 min-w-0 font-meta text-[12px] sm:col-start-3">

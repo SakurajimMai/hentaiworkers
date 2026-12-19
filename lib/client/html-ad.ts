@@ -3,7 +3,7 @@ import { htmlAdDocumentUrl } from '@/lib/html-ad-document';
 import { HTML_AD_RUNTIME } from './html-ad-runtime';
 
 export const HTML_AD_MESSAGE_TYPE = 'hw-ad-size';
-export const HTML_AD_SANDBOX = 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation';
+export const HTML_AD_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation';
 
 function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');

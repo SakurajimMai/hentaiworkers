@@ -59,7 +59,6 @@ const bundle = await build({
 });
 const css = await postcss([tailwindcss(join(repository, 'tailwind.config.js'))])
   .process(await readFile(join(repository, 'app/globals.css'), 'utf8'), { from: join(repository, 'app/globals.css') });
-let origin;
 // Behaves like a 悬浮 alliance unit: a hidden <ins> that a script later pins to the viewport bottom
 // (position:fixed; bottom:0) with an absolutely positioned 129px banner and a close button.
 const FLOATING_CREATIVE = `<ins id="float-unit" style="display:none!important"></ins><script>setTimeout(function () {
@@ -70,8 +69,34 @@ const FLOATING_CREATIVE = `<ins id="float-unit" style="display:none!important"><
   document.getElementById('close').onclick = function () { unit.style.display = 'none'; };
 }, 120);</script>`;
 const requests = [];
+const adReferers = [];
+let origin;
+let adOrigin;
 const beacon = await sharp({ create: { width: 1, height: 1, channels: 3, background: '#fff' } }).png().toBuffer();
 const runtime = await readFile(join(repository, 'mobile/android/app/src/main/assets/html-ad-runtime.js'), 'utf8');
+const adScriptInvocation = `(function(){
+      if (!window.atOptions) { window.atAdError = 'missing-options'; return; }
+      if (location.protocol !== 'http:' && location.protocol !== 'https:') {
+        window.atAdError = 'bad-protocol:' + location.protocol;
+        return;
+      }
+      var iframe = document.createElement('iframe');
+      iframe.id = 'at-creative';
+      iframe.width = String(window.atOptions.width);
+      iframe.height = String(window.atOptions.height);
+      iframe.src = location.protocol + '//' + location.host + '/embedded';
+      document.body.appendChild(iframe);
+    })();`;
+const adServer = createServer((request, response) => {
+  if (!request.headers.referer) {
+    response.writeHead(403, { 'Content-Type': 'text/plain' }).end('Forbidden: missing Referer');
+    return;
+  }
+  adReferers.push(request.headers.referer);
+  response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(adScriptInvocation);
+});
+await new Promise((resolve) => adServer.listen(0, 'localhost', resolve));
+adOrigin = `http://localhost:${adServer.address().port}`;
 const server = createServer((request, response) => {
   requests.push(request.url);
   const path = request.url.split('?')[0];
@@ -84,20 +109,6 @@ const server = createServer((request, response) => {
     setTimeout(() => response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(`document.write(${JSON.stringify(nested)});`), 150);
   } else if (path === '/embedded') {
     response.writeHead(200, { 'Content-Type': 'text/html' }).end('<p id="embedded">Embedded creative</p><script>top.postMessage({type:"embedded-ready"},"*")</script>');
-  } else if (path === '/at-invoke.js') {
-    response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(`(function(){
-      if (!window.atOptions) { window.atAdError = 'missing-options'; return; }
-      if (location.protocol !== 'http:' && location.protocol !== 'https:') {
-        window.atAdError = 'bad-protocol:' + location.protocol;
-        return;
-      }
-      var iframe = document.createElement('iframe');
-      iframe.id = 'at-creative';
-      iframe.width = String(window.atOptions.width);
-      iframe.height = String(window.atOptions.height);
-      iframe.src = location.protocol + '//' + location.host + '/embedded';
-      document.body.appendChild(iframe);
-    })();`);
   } else if (path === '/floating-ad') {
     const mid = new URL(request.url, origin).searchParams.get('mid') || 'ad';
     const config = JSON.stringify({ id: mid, width: 0, height: 0, clickUrl: '', fill: false, floating: true });
@@ -108,10 +119,14 @@ const server = createServer((request, response) => {
   } else if (path === '/alliance-ad') {
     const mid = new URL(request.url, origin).searchParams.get('mid') || 'ad';
     const config = JSON.stringify({ id: mid, width: 300, height: 250, clickUrl: '' });
-    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'SAMEORIGIN' }).end(`<!DOCTYPE html><html><head>
+    response.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'X-Frame-Options': 'SAMEORIGIN',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+    }).end(`<!DOCTYPE html><html><head>
 <meta charset="utf-8"/><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}#hw-ad-content{display:flow-root;position:relative;transform-origin:top left;width:300px;height:250px;overflow:hidden}iframe{border:0}</style>
 <script>window.__htmlAd=${config};${runtime}</script></head>
-<body><div id="hw-ad-content"><script>atOptions={key:'test',format:'iframe',height:250,width:300,params:{}};</script><script src="${origin}/at-invoke.js"></script></div></body></html>`);
+<body><div id="hw-ad-content"><script>atOptions={key:'9c9bbcb732c26f0ecda060efffaf88a1',format:'iframe',height:250,width:300,params:{}};</script><script data-cfasync="false" src="${adOrigin}/22/9c9bbcb732c26f0ecda060efffaf88a1"></script></div></body></html>`);
   } else if (request.url.startsWith('/tick?')) {
     response.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }).end(beacon);
   } else {
@@ -182,7 +197,6 @@ try {
   frame = await render({ html: `<script async src="${origin}/async-ad.js"></script><div id="retained">retained</div>` });
   await frame.waitForFunction(() => document.getElementById('nested')?.textContent === '42');
   assert.equal(await frame.locator('#retained').count(), 1, 'async document.write must not replace the document');
-  assert.equal(await frame.evaluate(() => { try { return Boolean(parent.document.body); } catch { return false; } }), false, 'ad cannot access the parent document');
 
   frame = await render({ html: '<div id="creative" style="height:280px;background:#147d72"></div>' });
   await heightIs(280);
@@ -220,6 +234,17 @@ try {
   await frame.waitForFunction(() => location.protocol === 'http:' && document.getElementById('at-creative'));
   assert.equal(await frame.evaluate(() => window.atAdError), undefined);
   assert.equal(await frame.evaluate(() => document.getElementById('at-creative')?.parentElement?.id), 'hw-ad-content');
+  assert.deepEqual(adReferers, [`${origin}/`], 'cross-origin alliance script receives the site Referer header');
+  assert.equal(
+    await frame.evaluate(() => {
+      localStorage.setItem('hw-ad-test', '1');
+      const stored = localStorage.getItem('hw-ad-test');
+      localStorage.removeItem('hw-ad-test');
+      return stored;
+    }),
+    '1',
+    'same-origin ad document allows storage access without SecurityError',
+  );
   await page.waitForFunction((before) => window.embeddedAds > before, embeddedBefore);
 
   frame = await render({
@@ -337,5 +362,9 @@ try {
 } finally {
   if (browser) await browser.close();
   server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
+  adServer.closeAllConnections();
+  await Promise.all([
+    new Promise((resolve) => server.close(resolve)),
+    new Promise((resolve) => adServer.close(resolve)),
+  ]);
 }

@@ -1,17 +1,24 @@
 # Site Metadata And Ads
 
 - Global verification tags live in `site.metaTags` as validated `name`/`property`, key, and content
-  records. Use React attributes in the root server layout so tags are present before JavaScript runs.
+  records (keys allow leading ASCII letters or digits, `/^[a-zA-Z0-9][a-zA-Z0-9:._-]*$/`, so
+  hex-prefixed network verification tags such as `6a97888e-site-verification` are accepted). Use
+  React attributes in the root server layout so tags are present before JavaScript runs.
 - The meta importer uses the browser HTML parser in an inert document and accepts only meta tags.
   Never inject a verification snippet as raw head HTML. Keep viewport/theme attributes app-owned.
 - Settings forms distinguish an absent meta field (preserve stored tags) from an explicit empty list
   (remove tags). Invalidate both the metadata cache tag and root layout after saving settings.
 - HTML ad creatives run in dedicated documents so script and document.write semantics work. Web
-  production frames load same-origin `/ads/html/{feed|reader|player}/…` so `location.protocol` is
-  `http:`/`https:` (alliance `atOptions` + `invoke.js` snippets). Keep sandbox without
-  `allow-same-origin`. Resize messages must match both the frame window and per-frame identity.
-  Redirect `document.body.appendChild` into `#hw-ad-content` so alliance iframes are not
-  aborted by later reparenting; still measure height from `#hw-ad-content`, not the iframe viewport.
+  production frames load same-origin `/ads/html/{feed|reader|player|banner}/…` so `location.protocol`
+  is `http:`/`https:` (alliance `atOptions` + `invoke.js` snippets). `HTML_AD_SANDBOX` must include
+  `allow-same-origin` and `allow-forms` so `/ads/html/...` frames retain the site origin, send the
+  site `Referer` header to external ad networks (preventing Adsterra `403` rejections caused by
+  opaque-origin `no-referrer` stripping), and allow storage access, while keeping
+  `allow-top-navigation-by-user-activation` so nested cross-origin advertiser iframes cannot
+  auto-redirect the top window without user gesture. Resize messages must match both the frame
+  window and per-frame identity. Redirect `document.body.appendChild` into `#hw-ad-content` so
+  alliance iframes are not aborted by later reparenting; still measure height from `#hw-ad-content`,
+  not the iframe viewport.
 - Feed slots are poster cards only; no placement field, homepage strip or spanning layout.
   Legacy placement is stripped by schema parsing while creatives and dimensions are preserved.
   Sized cards use contain inside one 2:3 cell; unsized cards use fluid documents.

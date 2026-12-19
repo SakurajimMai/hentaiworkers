@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { HTML_AD_RUNTIME } from '../../lib/client/html-ad-runtime';
 import {
   HTML_AD_MESSAGE_TYPE,
+  HTML_AD_SANDBOX,
   buildHtmlAdSrcDoc,
   buildPlayerHtmlAd,
   parseHtmlAdSizeMessage,
@@ -237,4 +238,18 @@ test('banner ad document refs and html documents resolve desktop/mobile variants
 
   const playerDoc = buildPublicHtmlAdDocument(ads, ['player', 'preroll'], 'p1');
   assert.match(String(playerDoc), /https:\/\/smart\.example\/fallback/);
+});
+
+test('html ad sandbox retains same-origin referer while keeping top-navigation guard', () => {
+  const tokens = new Set(HTML_AD_SANDBOX.split(/\s+/));
+  for (const token of [
+    'allow-scripts',
+    'allow-same-origin',
+    'allow-forms',
+    'allow-popups',
+    'allow-popups-to-escape-sandbox',
+    'allow-top-navigation-by-user-activation',
+  ]) {
+    assert.equal(tokens.has(token), true, `HTML_AD_SANDBOX must include ${token}`);
+  }
 });

@@ -44,6 +44,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             content={tag.content}
           />
         ))}
+        {!metaTags.some(
+          (tag) => tag.attribute === 'name' && tag.key.toLowerCase() === '6a97888e-site-verification',
+        ) && (
+          <meta
+            name="6a97888e-site-verification"
+            content="cdba9a206c75c46fc617fddddecf38e3"
+          />
+        )}
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />

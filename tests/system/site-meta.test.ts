@@ -11,12 +11,16 @@ test('global verification tags accept third-party names, properties and repeated
     { key: 'google-site-verification', content: 'second-token' },
     { key: 'google-adsense-account', content: 'ca-pub-123' },
     { attribute: 'property', key: 'fb:app_id', content: '987654' },
+    { key: '6a97888e-site-verification', content: 'cdba9a206c75c46fc617fddddecf38e3' },
   ];
   const parsed = parseSystemSettings({ site: { metaTags: input } });
   assert.equal(parsed.site.metaTags[0].attribute, 'name');
   assert.equal(parsed.site.metaTags[0].content, 'first-token');
   assert.equal(parsed.site.metaTags[1].key, 'google-site-verification');
   assert.equal(parsed.site.metaTags[3].attribute, 'property');
+  assert.equal(parsed.site.metaTags[4].attribute, 'name');
+  assert.equal(parsed.site.metaTags[4].key, '6a97888e-site-verification');
+  assert.equal(parsed.site.metaTags[4].content, 'cdba9a206c75c46fc617fddddecf38e3');
   assert.deepEqual(parseSystemSettings({}).site.metaTags, []);
 });
 

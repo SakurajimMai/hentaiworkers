@@ -51,6 +51,8 @@ const markup = '<!doctype html>' + renderToStaticMarkup(await layoutModule.expor
 }));
 const headEnd = markup.indexOf('</head>');
 assert.ok(markup.indexOf('google-site-verification') < headEnd, 'verification tags must be in server-rendered head');
+assert.ok(markup.indexOf('6a97888e-site-verification') < headEnd, '6a97888e verification tag must be in server-rendered head');
+assert.ok(markup.includes('cdba9a206c75c46fc617fddddecf38e3'));
 assert.ok(!markup.includes('<script>window.metaInjected=true</script>'), 'content is escaped as an attribute');
 await writeFile(join(artifacts, 'server-rendered.html'), markup);
 
@@ -108,6 +110,10 @@ try {
     await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: '保存设置' }).waitFor();
     assert.equal(await page.locator('head meta[name="google-site-verification"]').getAttribute('content'), 'verification-token');
+    assert.equal(
+      await page.locator('head meta[name="6a97888e-site-verification"]').getAttribute('content'),
+      'cdba9a206c75c46fc617fddddecf38e3',
+    );
     assert.equal(await page.locator('head meta[property="third-party:verification"]').getAttribute('content'), tags[2].content);
     assert.equal(await page.evaluate(() => window.metaInjected), undefined);
     await page.getByRole('button', { name: '保存设置' }).click();
@@ -138,6 +144,13 @@ try {
     await page.getByRole('button', { name: '删除 Meta 1', exact: true }).click();
     await page.getByRole('button', { name: '保存设置' }).click();
     assert.deepEqual(JSON.parse(await page.evaluate(() => window.savedMeta)), []);
+    await page.getByRole('textbox', { name: 'Meta 标签', exact: true }).fill('<meta name="6a97888e-site-verification" content="cdba9a206c75c46fc617fddddecf38e3">');
+    await page.getByRole('button', { name: '导入', exact: true }).click();
+    await page.getByRole('button', { name: '保存设置' }).click();
+    assert.deepEqual(
+      JSON.parse(await page.evaluate(() => window.savedMeta)),
+      [{ attribute: 'name', key: '6a97888e-site-verification', content: 'cdba9a206c75c46fc617fddddecf38e3' }],
+    );
     assert.deepEqual(errors, []);
     await page.close();
   }
