@@ -27,7 +27,7 @@ export function normalizeAdDimensions({ width = 0, height = 0 }: AdDimensions = 
 }
 
 function optionNumber(source: string, key: string): number {
-  const match = source.match(new RegExp(`['"]?${key}['"]?\\s*:\\s*['"]?(\\d{2,4})['"]?`, 'i'));
+  const match = source.match(new RegExp(`[,{]\\s*['"]?${key}['"]?\\s*:\\s*['"]?(\\d{2,4})(?:px)?['"]?\\s*[,}]`, 'i'));
   return match ? Number(match[1]) : 0;
 }
 
@@ -48,21 +48,20 @@ function fitInferredDimensions(width: number, height: number): { width: number; 
   };
 }
 
-/**
- * Read a creative's CSS-pixel viewport from alliance snippets when the admin left size on 自动.
- * atOptions iframe units and explicit iframe width/height must keep that viewport so the script
- * can fill on a narrow mobile slot; the outer frame still scales down.
- */
+function readAdOptions(text: string) {
+  const match = text.match(/\batOptions\s*=\s*\{((?:[^{}]|\{[^{}]*\})*)\}/);
+  if (!match) return;
+  const options = '{' + match[1].replace(/\{[^{}]*\}/g, '{}') + '}';
+  const size = fitInferredDimensions(optionNumber(options, 'width'), optionNumber(options, 'height'));
+  if (size.width) return size;
+}
+
 export function inferAdDimensionsFromHtml(html: string): { width: number; height: number } {
   const text = String(html || '');
-  const atBlock = text.match(/atOptions\s*=\s*\{[\s\S]{0,500}?\}/);
-  if (atBlock) {
-    const sized = fitInferredDimensions(
-      optionNumber(atBlock[0], 'width'),
-      optionNumber(atBlock[0], 'height'),
-    );
-    if (sized.width > 0) return sized;
-  }
+  return readAdOptions(text) ?? inferElementDimensions(text);
+}
+
+function inferElementDimensions(text: string) {
   // Sized embeds and plain image creatives (`<a><img width height></a>`) expose their pixels the
   // same way. A snippet routinely carries a badge, logo or tracking pixel before the real unit,
   // so take the largest sized element rather than whichever appears first.
@@ -81,20 +80,23 @@ export function inferAdDimensionsFromHtml(html: string): { width: number; height
 
 /**
  * Pixel value of `width="300"` / `style="width:300px"`.
- * Percentages stay automatic: the lookahead has to span the remaining digits, otherwise the
- * engine backtracks and reads `100%` as a 10 pixel creative.
+ * Relative units stay automatic.
  */
 function attributeNumber(tag: string, name: string): number {
-  const attribute = tag.match(new RegExp(`\\s${name}\\s*=\\s*["']?(\\d{2,4})(?![\\d\\s]*%)`, 'i'));
+  const attribute = tag.match(new RegExp(`\\s${name}\\s*=\\s*["']?(\\d{2,4})(?:px)?(?=["'\\s/>])`, 'i'));
   if (attribute) return Number(attribute[1]);
   const style = tag.match(new RegExp(`[\\s;"']${name}\\s*:\\s*(\\d{2,4})px`, 'i'));
   return style ? Number(style[1]) : 0;
 }
 
 export function resolveAdDimensions(slot: AdDimensions & { html?: string } = {}) {
+  // A replacement script defines its own fixed viewport even if the old preset is still saved.
+  const html = slot.html || '';
+  const options = readAdOptions(html);
+  if (options) return options;
   const explicit = normalizeAdDimensions(slot);
   if (explicit.width > 0) return explicit;
-  return inferAdDimensionsFromHtml(slot.html || '');
+  return inferElementDimensions(html);
 }
 
 /** Padding-bottom percent that preserves a creative's aspect ratio without `aspect-ratio`. */

@@ -1,5 +1,8 @@
 'use client';
 
+import { isVastUrl } from '@/lib/vast-url';
+import { installVast } from '@/lib/client/vast';
+
 import type Artplayer from 'artplayer';
 import type HlsType from 'hls.js';
 import { useEffect, useRef, useState } from 'react';
@@ -448,7 +451,7 @@ export function ArtPlayer({
         || (mediaKind === 'auto' && detectHls(mediaUrl));
 
       const preRoll = config.preRollAd;
-      const wantsAdsPlugin = shouldEnablePreRollPlugin(preRoll);
+      const wantsAdsPlugin = !isVastUrl(preRoll.videoUrl) && shouldEnablePreRollPlugin(preRoll);
       let preRollActive = wantsAdsPlugin;
 
       const [{ default: ArtplayerCtor }, hlsMod, adsMod] = await Promise.all([
@@ -616,7 +619,10 @@ export function ArtPlayer({
         schedulePreRollClear(50);
       });
 
-      mountPauseAd(player, config.pauseAd, () => preRollActive);
+      const vastActive = installVast(player, config, () => preRollActive);
+      if (!isVastUrl(config.pauseAd.videoUrl)) {
+        mountPauseAd(player, config.pauseAd, () => preRollActive || vastActive());
+      }
       installRotateSetting(player);
       installMobileLandscape(player);
 

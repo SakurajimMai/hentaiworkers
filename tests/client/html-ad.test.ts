@@ -147,6 +147,20 @@ test('ad reports and creative sizes stay bounded and reject invalid numbers', ()
   });
 });
 
+test('replacement ad scripts use their viewport without mistaking relative units for pixels', () => {
+  assert.deepEqual(resolveAdDimensions({
+    width: 300, height: 250,
+    html: "<script>atOptions = {params:{width:80}, width:320, height:50}</script>",
+  }), { width: 320, height: 50 });
+  for (const html of [
+    "atOptions = {width:'100%', height:90}",
+    "atOptions = {maxWidth:728, height:90}",
+    '<iframe width="100vw" height="90"></iframe>',
+  ]) {
+    assert.deepEqual(inferAdDimensionsFromHtml(html), { width: 0, height: 0 });
+  }
+});
+
 test('Android packages the same independently owned ad runtime covered by browser tests', () => {
   const native = readFileSync('mobile/android/app/src/main/assets/html-ad-runtime.js', 'utf8');
   assert.equal(native.trim(), HTML_AD_RUNTIME.trim());

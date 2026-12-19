@@ -26,6 +26,7 @@
     "seed:admin": "tsx scripts/seed-admin.ts"
   },
   "dependencies": {
+    "@dailymotion/vast-client": "^6.5.0",
     "@radix-ui/react-aspect-ratio": "^1.1.8",
     "@radix-ui/react-slot": "^1.2.4",
     "artplayer": "^5.4.0",

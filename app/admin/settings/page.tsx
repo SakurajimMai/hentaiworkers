@@ -413,7 +413,7 @@ export default async function AdminSystemSettingsPage({
               「可关闭前秒数」内不能跳过；到总时长后自动进入正片。
               仅勾选启用但未填写视频/HTML/图片时，用户不会看到广告。
               可关闭前秒数填 0 时，插件仍约有 1 秒后才显示关闭按钮。
-              网站（含手机浏览器）和 Android App 使用同一套片头 / 暂停广告。
+              片头和暂停的视频地址支持 HTTPS VAST（如 vast.php 或 .xml）。VAST 仅在网页端展示，Android App 将跳过该广告位。
             </p>
             <label className="field-check text-sm">
               <input

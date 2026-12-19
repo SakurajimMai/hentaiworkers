@@ -126,7 +126,7 @@ const server = createServer((request, response) => {
     }).end(`<!DOCTYPE html><html><head>
 <meta charset="utf-8"/><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}#hw-ad-content{display:flow-root;position:relative;transform-origin:top left;width:300px;height:250px;overflow:hidden}iframe{border:0}</style>
 <script>window.__htmlAd=${config};${runtime}</script></head>
-<body><div id="hw-ad-content"><script>atOptions={key:'9c9bbcb732c26f0ecda060efffaf88a1',format:'iframe',height:250,width:300,params:{}};</script><script data-cfasync="false" src="${adOrigin}/22/9c9bbcb732c26f0ecda060efffaf88a1"></script></div></body></html>`);
+<body><div id="hw-ad-content"><script>atOptions={key:'test',format:'iframe',height:250,width:300,params:{}};</script><script data-cfasync="false" src="${adOrigin}/banner.js"></script></div></body></html>`);
   } else if (request.url.startsWith('/tick?')) {
     response.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' }).end(beacon);
   } else {
