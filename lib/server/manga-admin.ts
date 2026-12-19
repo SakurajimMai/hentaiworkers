@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, like, or, sql } from 'drizzle-orm';
 import { AppError } from '@/lib/server/shared/errors';
 import { db, withDbRetry } from '@/lib/db';
+import { mangaTagSql } from '@/lib/server/manga-tag-query';
 import {
   normalizeMangaTagQuery,
   normalizeMangaTags,
@@ -190,11 +191,7 @@ export async function listAdminRelatedMangas(
   if (!needles.length) return [];
 
   return withDbRetry(async () => {
-    const tagMatch = or(
-      ...needles.map((tag) =>
-        sql`JSON_VALID(${mangas.tags}) AND JSON_CONTAINS(${mangas.tags}, JSON_QUOTE(${tag}))`,
-      ),
-    );
+    const tagMatch = or(...needles.map(mangaTagSql));
     const rows = await db
       .select({
         id: mangas.id,
@@ -393,7 +390,9 @@ export async function updateAdminManga(input: {
 
   await withDbRetry(() =>
     db.transaction(async (tx) => {
-      const [manga] = await tx.select({ id: mangas.id }).from(mangas).where(eq(mangas.id, id)).limit(1);
+      const [manga] = await tx.select({
+        id: mangas.id, sourceChatId: mangas.sourceChatId, sourceChatTitle: mangas.sourceChatTitle,
+      }).from(mangas).where(eq(mangas.id, id)).limit(1);
       if (!manga) throw new AppError('RESULT_INVALID', '漫画不存在', 404);
 
       const [slugOwner] = await tx
@@ -411,7 +410,7 @@ export async function updateAdminManga(input: {
           title,
           slug,
           author: input.author?.trim() || null,
-          tags: JSON.stringify(normalizeMangaTags(input.tags)),
+          tags: JSON.stringify(normalizeMangaTags(input.tags, manga)),
           description: input.description?.trim() || null,
           coverUrl: input.coverUrl?.trim() || null,
           sourceChatTitle: input.sourceChatTitle?.trim() || null,
@@ -431,15 +430,21 @@ export type AdminMangaTagUsage = Readonly<{
   publishedCount: number;
 }>;
 
+const tagColumns = {
+  tags: mangas.tags,
+  sourceChatId: mangas.sourceChatId,
+  sourceChatTitle: mangas.sourceChatTitle,
+};
+
 /** Aggregate tag usage across all manga rows (tags live on the row as JSON). */
 export async function listAdminMangaTagUsage(): Promise<AdminMangaTagUsage[]> {
   return withDbRetry(async () => {
     const rows = await db
-      .select({ tags: mangas.tags, isPublished: mangas.isPublished })
+      .select({ ...tagColumns, isPublished: mangas.isPublished })
       .from(mangas);
     const usage = new Map<string, { count: number; publishedCount: number }>();
     for (const row of rows) {
-      for (const tag of parseMangaTags(row.tags)) {
+      for (const tag of parseMangaTags(row.tags, row)) {
         const entry = usage.get(tag) ?? { count: 0, publishedCount: 0 };
         entry.count += 1;
         if (row.isPublished) entry.publishedCount += 1;
@@ -467,14 +472,15 @@ export async function renameAdminMangaTag(from: string, to: string): Promise<num
   return withDbRetry(() =>
     db.transaction(async (tx) => {
       const rows = await tx
-        .select({ id: mangas.id, tags: mangas.tags })
+        .select({ id: mangas.id, ...tagColumns })
         .from(mangas);
       let affected = 0;
       for (const row of rows) {
-        const current = parseMangaTags(row.tags);
+        const current = parseMangaTags(row.tags, row);
         if (!current.includes(source)) continue;
         const next = normalizeMangaTags(
           current.map((tag) => (tag === source ? target : tag)),
+          row,
         );
         await tx
           .update(mangas)
@@ -497,11 +503,11 @@ export async function removeAdminMangaTag(tag: string): Promise<number> {
   return withDbRetry(() =>
     db.transaction(async (tx) => {
       const rows = await tx
-        .select({ id: mangas.id, tags: mangas.tags })
+        .select({ id: mangas.id, ...tagColumns })
         .from(mangas);
       let affected = 0;
       for (const row of rows) {
-        const current = parseMangaTags(row.tags);
+        const current = parseMangaTags(row.tags, row);
         if (!current.includes(needle)) continue;
         const next = current.filter((item) => item !== needle);
         await tx

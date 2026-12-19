@@ -6,6 +6,7 @@ import { MangaCard } from '@/components/MangaCard';
 import { BannerAd } from '@/components/banner-ad';
 import { getManga, isMangaEnabled, listMangas } from '@/lib/manga-client';
 import { findMangaCatalogPage } from '@/lib/manga-service';
+import { mangaChapterLabel } from '@/lib/manga-tags';
 import { buildMangaListHref } from '@/components/manga-pagination';
 import { MediaImage } from '@/components/media-image';
 import { AspectRatio } from '@/components/ui/aspect-ratio';
@@ -208,6 +209,29 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
           </div>
         </div>
       </div>
+
+      {manga.chapters.length > 1 && (
+        <nav aria-labelledby="chapter-list-title" className="mt-10">
+          <div className="mb-4 flex items-baseline gap-3">
+            <h2 id="chapter-list-title" className="section-title text-2xl text-ink">章节目录</h2>
+            <span className="font-ui text-sm text-soft">共 {manga.chapters.length} 话</span>
+          </div>
+          <ol className="divide-y divide-border border-y border-border">
+            {manga.chapters.map((chapter) => (
+              <li key={chapter.id}>
+                <Link
+                  href={`/manga/${manga.id}/read/${chapter.number}`}
+                  prefetch={false}
+                  className="flex min-h-12 items-center justify-between gap-4 py-3 font-ui text-sm text-ink hover:bg-secondary"
+                >
+                  <span className="min-w-0 break-words">{mangaChapterLabel(chapter.number, chapter.title)}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-soft">{chapter.pageCount} 页</span>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )}
 
       {adsConfig ? (
         <BannerAd

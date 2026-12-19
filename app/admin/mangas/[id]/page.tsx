@@ -71,7 +71,7 @@ export default async function AdminMangaDetailPage({
     : undefined;
   const view = sp.view === 'links' ? 'links' : 'thumbs';
 
-  const tags = parseMangaTags(manga.tags);
+  const tags = parseMangaTags(manga.tags, manga);
   const tagsText = tags.join(', ');
   const [chapters, pages, related] = await Promise.all([
     listAdminMangaChapters(id),

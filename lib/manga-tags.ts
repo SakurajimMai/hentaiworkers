@@ -31,31 +31,57 @@ export function normalizeMangaTagQuery(value: string | null | undefined): string
   return tag.slice(0, MAX_MANGA_TAG_LENGTH);
 }
 
-export function parseMangaTags(value: string | null | undefined): string[] {
+type MangaSource = {
+  sourceChatId?: string | null;
+  sourceChatTitle?: string | null;
+  sourceKey?: string | null;
+};
+
+export function isWnacgSource(source?: MangaSource): boolean {
+  return [source?.sourceChatId, source?.sourceChatTitle].some(
+    (value) => value?.trim().toLowerCase() === 'wnacg',
+  ) || /^wnacg:/i.test(source?.sourceKey?.trim() ?? '');
+}
+
+export function isChapterPreview(tag: string): boolean {
+  return /^第\s*\d+\s*[話话](?:\s+|&nbsp;)+\S/iu.test(tag);
+}
+
+export function parseMangaTags(value: string | null | undefined, source?: MangaSource): string[] {
   if (!value?.trim()) return [];
   try {
     const parsed = JSON.parse(value) as unknown;
     if (Array.isArray(parsed)) {
-      return normalizeMangaTags(parsed.map((item) => String(item)));
+      return normalizeMangaTags(parsed.map((item) => String(item)), source);
     }
   } catch {
     // Older manual records may use comma-separated tags.
   }
-  return normalizeMangaTags(value.split(/[\n,，、|]+/));
+  return normalizeMangaTags(value.split(/[\n,，、|]+/), source);
 }
 
-export function normalizeMangaTags(values: string[] | null | undefined): string[] {
+export function normalizeMangaTags(values: string[] | null | undefined, source?: MangaSource): string[] {
+  // Older WNACG imports included the "tagshow" links from the chapter preview.
+  const wnacg = isWnacgSource(source);
   return [...new Set(
     (values ?? [])
-      .map((item) => cleanTag(item).slice(0, MAX_MANGA_TAG_LENGTH))
-      .filter(Boolean),
+      .map(cleanTag)
+      .filter((tag) => tag && !(wnacg && isChapterPreview(tag)))
+      .map((tag) => tag.slice(0, MAX_MANGA_TAG_LENGTH)),
   )].slice(0, MAX_MANGA_TAGS);
 }
 
-export function mangaRecordHasTag(raw: string | null | undefined, tag: string): boolean {
+export function mangaChapterLabel(number: number, title: string | null): string {
+  const name = (title ?? '').replace(/(?:&nbsp;|\s)+/gi, ' ').trim();
+  const prefix = `第${number}話`;
+  if (!name || /^第\s*\d+\s*[話话]$/u.test(name)) return prefix;
+  return `${prefix} ${name.replace(/^第\s*\d+\s*[話话]\s+/u, '')}`;
+}
+
+export function mangaRecordHasTag(raw: string | null | undefined, tag: string, source?: MangaSource): boolean {
   const needle = normalizeMangaTagQuery(tag);
   if (!needle) return false;
-  return parseMangaTags(raw).some((item) => item === needle);
+  return parseMangaTags(raw, source).includes(needle);
 }
 
 export function mangaTagHref(tag: string): string {

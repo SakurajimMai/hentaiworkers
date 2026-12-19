@@ -1,7 +1,8 @@
 /**
  * Local manga catalog (MySQL). Ingest via POST /api/manga/publish with admin key.
  */
-import { and, desc, eq, gt, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, like, or, sql } from 'drizzle-orm';
+import { mangaTagSql } from '@/lib/server/manga-tag-query';
 import { catalogPageForPrecedingCount } from '@/lib/catalog-page';
 import { db } from '@/lib/db';
 import {
@@ -14,24 +15,6 @@ import { ensureMangaViewsReady, mangaRankSince, type MangaRank } from '@/lib/man
 import { mangaChapters, mangaPages, mangas } from '@/lib/schema';
 
 export type { MangaRank } from '@/lib/manga-views';
-
-/** Filter published manga by a manga-owned tag. Never reads 里番 `tags`. */
-function mangaTagSql(tag: string): SQL | undefined {
-  const needle = normalizeMangaTagQuery(tag);
-  if (!needle) return undefined;
-  return or(
-    sql`JSON_VALID(${mangas.tags}) AND JSON_CONTAINS(${mangas.tags}, JSON_QUOTE(${needle}))`,
-    and(
-      sql`${mangas.tags} IS NOT NULL AND NOT JSON_VALID(${mangas.tags})`,
-      or(
-        eq(mangas.tags, needle),
-        like(mangas.tags, `${needle},%`),
-        like(mangas.tags, `%,${needle}`),
-        like(mangas.tags, `%,${needle},%`),
-      ),
-    ),
-  );
-}
 
 export type MangaSummary = {
   id: number;
@@ -157,6 +140,7 @@ type MangaSummaryRow = Pick<
   | 'coverUrl'
   | 'chapterCount'
   | 'pageCount'
+  | 'sourceChatId'
   | 'sourceChatTitle'
   | 'updatedAt'
 >;
@@ -167,7 +151,7 @@ function mapManga(row: MangaSummaryRow): MangaSummary {
     slug: row.slug,
     title: row.title,
     author: row.author,
-    tags: parseMangaTags(row.tags),
+    tags: parseMangaTags(row.tags, row),
     description: row.description,
     coverUrl: row.coverUrl,
     chapterCount: row.chapterCount ?? 0,
@@ -194,6 +178,7 @@ async function resolvePublishedManga(identifierValue: string): Promise<MangaSumm
       coverUrl: mangas.coverUrl,
       chapterCount: mangas.chapterCount,
       pageCount: mangas.pageCount,
+      sourceChatId: mangas.sourceChatId,
       sourceChatTitle: mangas.sourceChatTitle,
       updatedAt: mangas.updatedAt,
       slugMatches,
@@ -377,12 +362,12 @@ export async function findMangaCatalogPage(
 /** Top used tags across published mangas, most-used first. */
 export async function listTopMangaTags(limit = 24): Promise<string[]> {
   const rows = await db
-    .select({ tags: mangas.tags })
+    .select({ tags: mangas.tags, sourceChatId: mangas.sourceChatId, sourceChatTitle: mangas.sourceChatTitle })
     .from(mangas)
     .where(eq(mangas.isPublished, 1));
   const counts = new Map<string, number>();
   for (const row of rows) {
-    for (const tag of parseMangaTags(row.tags)) {
+    for (const tag of parseMangaTags(row.tags, row)) {
       counts.set(tag, (counts.get(tag) ?? 0) + 1);
     }
   }
@@ -487,7 +472,7 @@ async function refreshMangaAggregates(
       pageCount: Number(pageCountRow?.count ?? 0),
       author: mangaRow.author || extras.author || null,
       tags: JSON.stringify(
-        normalizeMangaTags([...parseMangaTags(mangaRow.tags), ...(extras.tags || [])]),
+        normalizeMangaTags([...parseMangaTags(mangaRow.tags, mangaRow), ...(extras.tags || [])], mangaRow),
       ),
       coverUrl: mangaRow.coverUrl || extras.coverUrl || null,
       sourceChatTitle: extras.sourceChatTitle ?? mangaRow.sourceChatTitle,
@@ -580,7 +565,7 @@ export async function publishMangaChapter(
 ): Promise<PublishMangaResult> {
   const title = cleanMangaDisplayTitle(input.title) || input.title.trim();
   const author = input.author?.trim() || null;
-  const tags = normalizeMangaTags(input.tags);
+  const tags = normalizeMangaTags(input.tags, input);
   const imageUrls = input.imageUrls.map((u) => u.trim()).filter(Boolean);
   const sourceKey = input.sourceKey.trim();
   if (!title || !sourceKey || imageUrls.length === 0) {
@@ -689,9 +674,9 @@ export async function publishMangaChapter(
       pageCount: Number(pageCountRow?.count ?? 0),
       author: mangaRow.author || author,
       tags: JSON.stringify(normalizeMangaTags([
-        ...parseMangaTags(mangaRow.tags),
+        ...parseMangaTags(mangaRow.tags, mangaRow),
         ...tags,
-      ])),
+      ], mangaRow)),
       coverUrl: mangaRow.coverUrl || input.coverUrl || imageUrls[0] || null,
       sourceChatTitle: input.sourceChatTitle ?? mangaRow.sourceChatTitle,
     })
