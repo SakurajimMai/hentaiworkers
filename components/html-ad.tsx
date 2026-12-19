@@ -132,8 +132,7 @@ export function HtmlAd({
       title="广告"
       width={fixed ? dimensions.width : fillBox.width || undefined}
       height={fixed ? dimensions.height : fillBox.height || undefined}
-      {...(src ? { src } : { srcDoc })}
-      sandbox={HTML_AD_SANDBOX}
+      {...(src ? { src } : { srcDoc, sandbox: HTML_AD_SANDBOX })}
       referrerPolicy="no-referrer-when-downgrade"
       scrolling="no"
       // The ad document never declares a color scheme. If the frame inherited the dark page scheme,

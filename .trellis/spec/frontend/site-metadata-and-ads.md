@@ -9,16 +9,14 @@
 - Settings forms distinguish an absent meta field (preserve stored tags) from an explicit empty list
   (remove tags). Invalidate both the metadata cache tag and root layout after saving settings.
 - HTML ad creatives run in dedicated documents so script and document.write semantics work. Web
-  production frames load same-origin `/ads/html/{feed|reader|player|banner}/…` so `location.protocol`
-  is `http:`/`https:` (alliance `atOptions` + `invoke.js` snippets). `HTML_AD_SANDBOX` must include
-  `allow-same-origin` and `allow-forms` so `/ads/html/...` frames retain the site origin, send the
-  site `Referer` header to external ad networks (preventing Adsterra `403` rejections caused by
-  opaque-origin `no-referrer` stripping), and allow storage access, while keeping
-  `allow-top-navigation-by-user-activation` so nested cross-origin advertiser iframes cannot
-  auto-redirect the top window without user gesture. Resize messages must match both the frame
-  window and per-frame identity. Redirect `document.body.appendChild` into `#hw-ad-content` so
-  alliance iframes are not aborted by later reparenting; still measure height from `#hw-ad-content`,
-  not the iframe viewport.
+  production frames load same-origin `/ads/html/{feed|reader|player|banner}/…` without a
+  `sandbox` attribute so `location.protocol` is `http:`/`https:`, browsers send the site `Referer`
+  header to external ad networks, storage/cookie access works, and Chromium emits zero
+  `allow-scripts + allow-same-origin` console warnings; inline `srcDoc` fallback frames keep
+  `HTML_AD_SANDBOX` without `allow-same-origin`. Resize messages must match both the frame window
+  and per-frame identity. Redirect `document.body.appendChild` into `#hw-ad-content` so alliance
+  iframes are not aborted by later reparenting; still measure height from `#hw-ad-content`, not the
+  iframe viewport.
 - Feed slots are poster cards only; no placement field, homepage strip or spanning layout.
   Legacy placement is stripped by schema parsing while creatives and dimensions are preserved.
   Sized cards use contain inside one 2:3 cell; unsized cards use fluid documents.

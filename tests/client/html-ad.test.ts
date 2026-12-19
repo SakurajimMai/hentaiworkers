@@ -191,8 +191,11 @@ test('html ad documents resolve same-origin https paths for alliance scripts', (
 test('player html ads can load a same-origin document instead of srcdoc', () => {
   const framed = buildPlayerHtmlAd('<b>ad</b>', 'https://x.example', '/ads/html/player/preroll');
   assert.match(framed, /data-html-ad-src="\/ads\/html\/player\/preroll\?mid=player-ad"/);
+  assert.doesNotMatch(framed, /sandbox=/);
   assert.doesNotMatch(framed, /<b>ad<\/b>/);
-  assert.match(buildPlayerHtmlAd('<b>ad</b>'), /<b>ad<\/b>/);
+  const inline = buildPlayerHtmlAd('<b>ad</b>');
+  assert.match(inline, /<b>ad<\/b>/);
+  assert.match(inline, /sandbox="/);
 });
 
 test('banner ad document refs and html documents resolve desktop/mobile variants', () => {
@@ -240,11 +243,11 @@ test('banner ad document refs and html documents resolve desktop/mobile variants
   assert.match(String(playerDoc), /https:\/\/smart\.example\/fallback/);
 });
 
-test('html ad sandbox retains same-origin referer while keeping top-navigation guard', () => {
+test('html ad srcdoc sandbox isolates origin while allowing scripts, forms and user-activated popups', () => {
   const tokens = new Set(HTML_AD_SANDBOX.split(/\s+/));
+  assert.equal(tokens.has('allow-same-origin'), false, 'HTML_AD_SANDBOX must not mix allow-scripts with allow-same-origin');
   for (const token of [
     'allow-scripts',
-    'allow-same-origin',
     'allow-forms',
     'allow-popups',
     'allow-popups-to-escape-sandbox',

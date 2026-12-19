@@ -3,7 +3,7 @@ import { htmlAdDocumentUrl } from '@/lib/html-ad-document';
 import { HTML_AD_RUNTIME } from './html-ad-runtime';
 
 export const HTML_AD_MESSAGE_TYPE = 'hw-ad-size';
-export const HTML_AD_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation';
+export const HTML_AD_SANDBOX = 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation';
 
 function escapeHtmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -53,13 +53,13 @@ export function parseHtmlAdSizeMessage(
 
 /** ArtPlayer inserts HTML strings; an iframe gives embedded scripts a real document. */
 export function buildPlayerHtmlAd(html: string, clickUrl = '', documentSrc = ''): string {
-  const attrs = `title="广告" sandbox="${HTML_AD_SANDBOX}" referrerpolicy="no-referrer-when-downgrade" scrolling="no" src="about:blank" style="display:block;width:100%;height:100%;border:0;background:transparent;color-scheme:normal"`;
+  const baseAttrs = 'title="广告" referrerpolicy="no-referrer-when-downgrade" scrolling="no" src="about:blank" style="display:block;width:100%;height:100%;border:0;background:transparent;color-scheme:normal"';
   if (documentSrc.trim()) {
     const src = htmlAdDocumentUrl(documentSrc.trim(), 'player-ad');
-    return `<iframe ${attrs} data-html-ad-src="${escapeHtmlAttr(src)}"></iframe>`;
+    return `<iframe ${baseAttrs} data-html-ad-src="${escapeHtmlAttr(src)}"></iframe>`;
   }
   const srcdoc = buildHtmlAdSrcDoc(html, 'player-ad', {}, clickUrl).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-  return `<iframe ${attrs} data-html-ad-srcdoc="${srcdoc}"></iframe>`;
+  return `<iframe ${baseAttrs} sandbox="${HTML_AD_SANDBOX}" data-html-ad-srcdoc="${srcdoc}"></iframe>`;
 }
 
 export function setPlayerHtmlAdsActive(root: ParentNode | null | undefined, active: boolean): void {

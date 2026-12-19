@@ -140,6 +140,10 @@ try {
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const page = await browser.newPage();
   const errors = [];
+  const sandboxWarnings = [];
+  page.on('console', (message) => {
+    if (message.text().includes('escape its sandboxing')) sandboxWarnings.push(message.text());
+  });
   page.on('pageerror', (error) => { errors.push(error.message); console.error(error.message); });
   page.on('requestfailed', (request) => console.error('Request failed', request.url(), request.failure()?.errorText));
   await page.goto(origin);
@@ -197,6 +201,7 @@ try {
   frame = await render({ html: `<script async src="${origin}/async-ad.js"></script><div id="retained">retained</div>` });
   await frame.waitForFunction(() => document.getElementById('nested')?.textContent === '42');
   assert.equal(await frame.locator('#retained').count(), 1, 'async document.write must not replace the document');
+  assert.equal(await frame.evaluate(() => { try { return Boolean(parent.document.body); } catch { return false; } }), false, 'ad cannot access the parent document');
 
   frame = await render({ html: '<div id="creative" style="height:280px;background:#147d72"></div>' });
   await heightIs(280);
@@ -358,6 +363,7 @@ try {
     await page.waitForFunction(() => Math.round(document.querySelector('#ad-host iframe').getBoundingClientRect().height) === 1);
   }
   assert.deepEqual(errors, []);
+  assert.deepEqual(sandboxWarnings, []);
   console.log(`HTML ads browser checks passed: desktop/mobile sizes, parser and async nested scripts, source isolation, resizing, embedded pixels, feed/player lifecycle, click URLs and floating units. Screenshots: ${artifacts}`);
 } finally {
   if (browser) await browser.close();
