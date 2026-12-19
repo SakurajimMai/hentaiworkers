@@ -32,5 +32,7 @@ export function parseSiteSeoFromForm(formData: FormData) {
   if (!result.success) {
     throw new AppError('RESULT_INVALID', 'SEO 设置无效：标题不能为空，且各字段不能超过长度限制', 400, true, { field: 'siteSeo' });
   }
-  return result.data;
+  // Zod 4 applies defaults even inside partial schemas. Keep only submitted fields.
+  const submitted = new Set(entries.map(([key]) => key));
+  return Object.fromEntries(Object.entries(result.data).filter(([key]) => submitted.has(key)));
 }

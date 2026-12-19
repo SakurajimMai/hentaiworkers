@@ -96,8 +96,8 @@ export const playerSettingsSchema = z.object({
   /** ArtPlayer right-click menu (browser + player). Default off. */
   enableContextMenu: z.boolean().default(false),
   theme: z.string().max(32).default('#E53935'),
-  preRollAd: playerPreRollAdSchema.default({}),
-  pauseAd: playerPauseAdSchema.default({}),
+  preRollAd: playerPreRollAdSchema.prefault({}),
+  pauseAd: playerPauseAdSchema.prefault({}),
 });
 
 /**
@@ -194,26 +194,26 @@ export const adsSettingsSchema = z.object({
   ]),
   reader: z
     .object({
-      top: readerAdSlotSchema.default({}),
-      middle: readerAdSlotSchema.default({}),
-      bottom: readerAdSlotSchema.default({}),
+      top: readerAdSlotSchema.prefault({}),
+      middle: readerAdSlotSchema.prefault({}),
+      bottom: readerAdSlotSchema.prefault({}),
     })
-    .default({}),
+    .prefault({}),
   banners: z
     .object({
-      home: bannerAdSlotSchema.default({}),
-      watch: bannerAdSlotSchema.default({}),
-      manga: bannerAdSlotSchema.default({}),
+      home: bannerAdSlotSchema.prefault({}),
+      watch: bannerAdSlotSchema.prefault({}),
+      manga: bannerAdSlotSchema.prefault({}),
     })
-    .default({}),
+    .prefault({}),
   scripts: z
     .object({
-      socialBar: globalAdScriptSchema.default({}),
-      popunder: globalAdScriptSchema.default({}),
+      socialBar: globalAdScriptSchema.prefault({}),
+      popunder: globalAdScriptSchema.prefault({}),
     })
-    .default({}),
-  smartlink: smartlinkSettingsSchema.default({}),
-  adsterra: adsterraSettingsSchema.default({}),
+    .prefault({}),
+  smartlink: smartlinkSettingsSchema.prefault({}),
+  adsterra: adsterraSettingsSchema.prefault({}),
 });
 
 export function migrateAdsSettings(raw: unknown): unknown {
@@ -257,7 +257,7 @@ export const heroSlideSchema = z.object({
 export const MAX_HERO_SLIDES = 20;
 
 export const siteSettingsSchema = z.object({
-  seo: siteSeoSchema.default({}),
+  seo: siteSeoSchema.prefault({}),
   metaTags: siteMetaTagsSchema.default([]),
   /** Public Android APK / download page. Empty hides the footer link. */
   androidDownloadUrl: z.string().max(1000).default(''),
@@ -297,15 +297,15 @@ export function effectiveHeroSlides(hero: z.infer<typeof heroSettingsSchema>): H
 }
 
 export const systemSettingsSchema = z.object({
-  registration: registrationSettingsSchema.default({}),
-  smtp: smtpSettingsSchema.default({}),
-  turnstile: turnstileSettingsSchema.default({}),
-  trust: trustSettingsSchema.default({}),
-  player: playerSettingsSchema.default({}),
-  manga: mangaSettingsSchema.default({}),
-  ads: adsSettingsSchema.default({}),
-  hero: heroSettingsSchema.default({}),
-  site: siteSettingsSchema.default({}),
+  registration: registrationSettingsSchema.prefault({}),
+  smtp: smtpSettingsSchema.prefault({}),
+  turnstile: turnstileSettingsSchema.prefault({}),
+  trust: trustSettingsSchema.prefault({}),
+  player: playerSettingsSchema.prefault({}),
+  manga: mangaSettingsSchema.prefault({}),
+  ads: adsSettingsSchema.prefault({}),
+  hero: heroSettingsSchema.prefault({}),
+  site: siteSettingsSchema.prefault({}),
 });
 
 export type RegistrationSettings = z.infer<typeof registrationSettingsSchema>;
