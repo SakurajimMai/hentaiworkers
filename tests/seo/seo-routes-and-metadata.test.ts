@@ -20,7 +20,6 @@ import {
   buildDefaultOgImage,
   mangaRankTitle,
   pageSocialMetadata,
-  selectBrowseFilterTags,
 } from '../../lib/seo';
 import { buildSiteMetadata, siteSeoImageAlt, siteSeoSchema } from '../../lib/site-seo';
 
@@ -148,21 +147,17 @@ test('browse href/canonical helpers omit page=1 and tagName, canonicalize unknow
   );
 });
 
-test('selectBrowseFilterTags excludes scraper junk tokens, deprioritizes numbered duplicates, and keeps active tag', () => {
-  const tags = [
-    { id: 1, name: 'add' },
-    { id: 2, name: ' REMOVE ' },
-    { id: 3, name: '1080p (1)' },
-    { id: 4, name: '纯爱' },
-    { id: 5, name: '学园' },
-    { id: 6, name: '科幻' },
-    { id: 7, name: '触手' },
-  ];
-  const selected = selectBrowseFilterTags(tags, 3, 3);
-  assert.equal(selected.some((t) => t.name.trim().toLowerCase() === 'add'), false);
-  assert.equal(selected.some((t) => t.name.trim().toLowerCase() === 'remove'), false);
-  assert.equal(selected[0]?.id, 3, 'active valid tag stays visible even when outside top slice');
-  assert.equal(selected.length, 3);
+test('browse and manga catalog pages omit on-page tag selection bars while retaining sort/rank tabs and URL tag filtering', () => {
+  const browseSource = readFileSync(join(process.cwd(), 'app/(site)/browse/page.tsx'), 'utf8');
+  const mangaSource = readFileSync(join(process.cwd(), 'app/(site)/manga/page.tsx'), 'utf8');
+
+  assert.doesNotMatch(browseSource, /里番标签筛选|selectBrowseFilterTags|loadBrowseTags/);
+  assert.match(browseSource, /if \(!tagId\) return '';/);
+  assert.match(browseSource, /<h2 className="sr-only">作品列表<\/h2>/);
+
+  assert.doesNotMatch(mangaSource, /漫画标签筛选|全部标签|listMangaFilterTags/);
+  assert.match(mangaSource, /aria-label="漫画榜单"/);
+  assert.match(mangaSource, /<h2 className="sr-only">漫画列表<\/h2>/);
 });
 
 test('mangaRankTitle maps day/week/month/all to canonical ranking titles', () => {

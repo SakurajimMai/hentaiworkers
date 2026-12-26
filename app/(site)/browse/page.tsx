@@ -6,7 +6,7 @@ import { AnimeCard } from '@/components/AnimeCard';
 import { IconClock, IconTrendingUp } from '@/components/icons';
 import { FeedAdCard } from '@/components/feed-ad-card';
 import { Pagination } from '@/components/pagination';
-import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, listTags, type SortType, type TagSummary } from '@/lib/anime-service';
+import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, listTags, type SortType } from '@/lib/anime-service';
 import { StructuredData } from '@/components/structured-data';
 import {
   buildBrowseCanonicalPath,
@@ -14,7 +14,6 @@ import {
   followOnlyRobots,
   indexableRobots,
   pageSocialMetadata,
-  selectBrowseFilterTags,
   siteOrigin,
 } from '@/lib/seo';
 import {
@@ -34,15 +33,6 @@ function parseTagId(sp: BrowseSearchParams): number | undefined {
   return Number.isFinite(id) && id > 0 ? id : undefined;
 }
 
-const loadBrowseTags = cache(async (): Promise<readonly TagSummary[]> => {
-  try {
-    return await listTags();
-  } catch (error) {
-    console.error('loadBrowseTags failed', error);
-    return [];
-  }
-});
-
 /**
  * Resolve the human name from the id alone. `?tagName=` is never trusted: it decides the title,
  * the description and the JSON-LD, so honouring it would let any URL mint an indexable page for a
@@ -50,7 +40,12 @@ const loadBrowseTags = cache(async (): Promise<readonly TagSummary[]> => {
  */
 const resolveTagName = cache(async (tagId: number | undefined): Promise<string> => {
   if (!tagId) return '';
-  return (await loadBrowseTags()).find((tag) => tag.id === tagId)?.name ?? '';
+  try {
+    return (await listTags()).find((tag) => tag.id === tagId)?.name ?? '';
+  } catch (error) {
+    console.error('resolveTagName failed', error);
+    return '';
+  }
 });
 
 /** Listing data is read by both generateMetadata and the page; share one query per request. */
@@ -136,14 +131,9 @@ export default async function BrowsePage({
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
   const search = typeof sp.search === 'string' ? sp.search.trim() : '';
   const tagId = parseTagId(sp);
-  const [allTags, resolvedTagName] = await Promise.all([
-    loadBrowseTags(),
-    resolveTagName(tagId),
-  ]);
-  const tagName = resolvedTagName || undefined;
+  const tagName = (await resolveTagName(tagId)) || undefined;
   const hasValidTag = Boolean(tagId && tagName);
   const sort: SortType = sp.sort === 'popular' ? 'popular' : 'latest';
-  const filterTags = selectBrowseFilterTags(allTags, hasValidTag ? tagId : undefined);
 
   let data: Awaited<ReturnType<typeof listAnimes>> | null = null;
   let hasError = false;
@@ -246,39 +236,6 @@ export default async function BrowsePage({
               </Link>
             </div>
           </div>
-
-          {filterTags.length > 0 && (
-            <nav className="mt-5 flex flex-wrap items-center gap-1.5" aria-label="里番标签筛选">
-              <Link
-                href={buildBrowseHref({ sort })}
-                aria-current={!tagId && !search ? 'page' : undefined}
-                className={
-                  !tagId && !search
-                    ? 'inline-flex min-h-7 items-center rounded-full bg-ink px-3 py-1 font-ui text-[12px] font-medium text-background'
-                    : 'inline-flex min-h-7 items-center rounded-full border border-border bg-card px-3 py-1 font-ui text-[12px] text-soft transition hover:border-line hover:bg-secondary hover:text-ink'
-                }
-              >
-                全部
-              </Link>
-              {filterTags.map((item) => {
-                const active = hasValidTag && item.id === tagId;
-                return (
-                  <Link
-                    key={item.id}
-                    href={buildBrowseHref({ tagId: item.id, sort })}
-                    aria-current={active ? 'page' : undefined}
-                    className={
-                      active
-                        ? 'inline-flex min-h-7 items-center rounded-full bg-ink px-3 py-1 font-ui text-[12px] font-medium text-background'
-                        : 'inline-flex min-h-7 items-center rounded-full border border-border bg-card px-3 py-1 font-ui text-[12px] text-soft transition hover:border-line hover:bg-secondary hover:text-ink'
-                    }
-                  >
-                    {item.name}
-                  </Link>
-                );
-              })}
-            </nav>
-          )}
         </header>
 
         {hasError && (

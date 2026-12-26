@@ -185,29 +185,6 @@ export function buildBrowseCanonicalPath(input: {
   });
 }
 
-export function selectBrowseFilterTags<T extends { id: number; name: string }>(
-  tags: readonly T[],
-  activeTagId?: number,
-  limit = 24,
-): T[] {
-  const valid = tags.filter((tag) => {
-    const normalized = tag.name.trim().toLowerCase();
-    return Boolean(normalized) && normalized !== 'add' && normalized !== 'remove';
-  });
-  const duplicateSuffix = /\s*\(\d+\)$/u;
-  const primary = valid.filter((tag) => !duplicateSuffix.test(tag.name.trim()));
-  const secondary = valid.filter((tag) => duplicateSuffix.test(tag.name.trim()));
-  const ordered = [...primary, ...secondary];
-  const selected = ordered.slice(0, Math.max(0, limit));
-  if (activeTagId && !selected.some((tag) => tag.id === activeTagId)) {
-    const active = valid.find((tag) => tag.id === activeTagId);
-    if (active) {
-      return [active, ...selected.slice(0, Math.max(0, limit - 1))];
-    }
-  }
-  return selected;
-}
-
 export function mangaRankTitle(rank: string | undefined): string {
   switch (rank) {
     case 'day':

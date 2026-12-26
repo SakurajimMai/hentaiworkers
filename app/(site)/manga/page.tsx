@@ -4,7 +4,7 @@ import { Suspense, cache, type ReactNode } from 'react';
 import type { Metadata } from 'next';
 import { MangaCard } from '@/components/MangaCard';
 import { Pagination } from '@/components/pagination';
-import { isCuratedMangaTag, isMangaEnabled, listMangaFilterTags, listMangas } from '@/lib/manga-client';
+import { isCuratedMangaTag, isMangaEnabled, listMangas } from '@/lib/manga-client';
 import { MANGA_CATALOG_PAGE_SIZE } from '@/lib/manga-service';
 import { normalizeMangaTagQuery } from '@/lib/manga-tags';
 import { isMangaRank } from '@/lib/manga-views';
@@ -18,7 +18,6 @@ import {
   pageSocialMetadata,
   siteOrigin,
 } from '@/lib/seo';
-import { isScraperJunkTagName } from '@/lib/sitemap';
 import {
   interleaveFeedAds,
   withSmartlinkFallback,
@@ -149,7 +148,6 @@ export default async function MangaListPage({
     );
   }
 
-  const filterTagsPromise = listMangaFilterTags().catch(() => [] as string[]);
   let data: Awaited<ReturnType<typeof listMangas>> | null = null;
   let hasError = false;
   try {
@@ -157,10 +155,6 @@ export default async function MangaListPage({
   } catch {
     hasError = true;
   }
-  const rawFilterTags = (await filterTagsPromise).filter((item) => !isScraperJunkTagName(item));
-  const filterTags = tag && !isScraperJunkTagName(tag) && !rawFilterTags.includes(tag)
-    ? [tag, ...rawFilterTags]
-    : rawFilterTags;
 
   const withinRange = page === 1 || Boolean(data && page <= Math.max(1, data.totalPages));
   const outOfRange = Boolean(data && page > 1 && page > Math.max(1, data.totalPages));
@@ -196,7 +190,7 @@ export default async function MangaListPage({
       <header className="mb-8 border-b border-border pb-7 sm:mb-10 sm:pb-9">
         {tag ? <p className="font-meta mb-3">漫画标签</p> : null}
         <h1 className="section-title text-4xl text-ink sm:text-5xl">{heading}</h1>
-        {(tag || q || rank) && (
+        {(tag || q) && (
           <p className="mt-4">
             <Link href="/manga" className="link-soft font-ui text-[13px]">
               查看全部漫画
@@ -222,39 +216,6 @@ export default async function MangaListPage({
             );
           })}
         </nav>
-
-        {filterTags.length > 0 && (
-          <nav className="mt-3.5 flex flex-wrap items-center gap-1.5" aria-label="漫画标签筛选">
-            <Link
-              href={buildMangaListHref(1, undefined, undefined, rank)}
-              aria-current={!tag && !q ? 'page' : undefined}
-              className={
-                !tag && !q
-                  ? 'inline-flex min-h-7 items-center rounded-full bg-ink px-3 py-1 font-ui text-[12px] font-medium text-background'
-                  : 'inline-flex min-h-7 items-center rounded-full border border-border bg-card px-3 py-1 font-ui text-[12px] text-soft transition hover:border-line hover:bg-secondary hover:text-ink'
-              }
-            >
-              全部标签
-            </Link>
-            {filterTags.map((item) => {
-              const active = item === tag;
-              return (
-                <Link
-                  key={item}
-                  href={buildMangaListHref(1, undefined, item, rank)}
-                  aria-current={active ? 'page' : undefined}
-                  className={
-                    active
-                      ? 'inline-flex min-h-7 items-center rounded-full bg-ink px-3 py-1 font-ui text-[12px] font-medium text-background'
-                      : 'inline-flex min-h-7 items-center rounded-full border border-border bg-card px-3 py-1 font-ui text-[12px] text-soft transition hover:border-line hover:bg-secondary hover:text-ink'
-                  }
-                >
-                  {item}
-                </Link>
-              );
-            })}
-          </nav>
-        )}
       </header>
 
       {hasError && (

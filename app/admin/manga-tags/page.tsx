@@ -185,8 +185,8 @@ export default async function AdminMangaTagsPage({
       />
 
       <p className="font-ui text-[12px] text-soft leading-relaxed max-w-2xl">
-        「常用标签」保存在系统设置中，即使还没有作品使用也会保留，供 TG 发布与后台编辑时参考；
-        「作品使用」标签来自漫画记录本身。前台 /manga 页会展示这里的常用标签作为快捷筛选。
+        「常用标签」保存在系统设置中，即使还没有作品使用也会保留，供 TG 发布与后台编辑时参考，同时决定哪些漫画标签页允许搜索引擎收录并写入 Sitemap；
+        「作品使用」标签来自漫画记录本身。
       </p>
     </div>
   );
