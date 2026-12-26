@@ -16,7 +16,14 @@ import coil.request.SuccessResult
 import de.ixacg.animestream.reader.ReaderImageSingleFlight
 import de.ixacg.animestream.reader.buildReaderPageImageRequest
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -33,7 +40,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-@OptIn(ExperimentalCoilApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalCoilApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -41,6 +48,7 @@ class ReaderPageRequestTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
+    private val mainDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var context: Context
     private lateinit var server: MockWebServer
     private lateinit var client: OkHttpClient
@@ -48,6 +56,7 @@ class ReaderPageRequestTest {
 
     @Before
     fun setUp() {
+        Dispatchers.setMain(mainDispatcher)
         context = ApplicationProvider.getApplicationContext()
         server = MockWebServer()
         server.start()
@@ -71,6 +80,8 @@ class ReaderPageRequestTest {
         client.connectionPool.evictAll()
         client.dispatcher.executorService.shutdown()
         server.shutdown()
+        Dispatchers.resetMain()
+        mainDispatcher.close()
     }
 
     @Test
@@ -102,71 +113,73 @@ class ReaderPageRequestTest {
     @Test
     fun `page retry bypasses and overwrites a corrupt disk cache entry`() =
         runBlocking {
-            val imageUrl = server.url("/corrupt-then-valid.png").toString()
-            val previewKey = "reader-preview:8:1:0:$imageUrl"
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(200)
-                    .setHeader("Content-Type", "image/png")
-                    .setBody("not-a-valid-png"),
-            )
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(200)
-                    .setHeader("Content-Type", "image/png")
-                    .setBody(Buffer().write(validPng())),
-            )
-
-            val firstAttempt =
-                imageLoader.execute(
-                    buildReaderPageImageRequest(
-                        context = context,
-                        imageUrl = imageUrl,
-                        previewMemoryCacheKey = previewKey,
-                        retry = 0,
-                    ),
+            withTimeout(10_000) {
+                val imageUrl = server.url("/corrupt-then-valid.png").toString()
+                val previewKey = "reader-preview:8:1:0:$imageUrl"
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "image/png")
+                        .setBody("not-a-valid-png"),
                 )
-            assertTrue(firstAttempt is ErrorResult)
-            assertEquals(1, server.requestCount)
-
-            val cachedCorruptAttempt =
-                imageLoader.execute(
-                    buildReaderPageImageRequest(
-                        context = context,
-                        imageUrl = imageUrl,
-                        previewMemoryCacheKey = previewKey,
-                        retry = 0,
-                    ),
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "image/png")
+                        .setBody(Buffer().write(validPng())),
                 )
-            assertTrue(cachedCorruptAttempt is ErrorResult)
-            assertEquals(1, server.requestCount)
 
-            val retryAttempt =
-                imageLoader.execute(
-                    buildReaderPageImageRequest(
-                        context = context,
-                        imageUrl = imageUrl,
-                        previewMemoryCacheKey = previewKey,
-                        retry = 1,
-                    ),
-                )
-            assertTrue(retryAttempt is SuccessResult)
-            assertEquals(DataSource.NETWORK, (retryAttempt as SuccessResult).dataSource)
-            assertEquals(2, server.requestCount)
+                val firstAttempt =
+                    imageLoader.execute(
+                        buildReaderPageImageRequest(
+                            context = context,
+                            imageUrl = imageUrl,
+                            previewMemoryCacheKey = previewKey,
+                            retry = 0,
+                        ),
+                    )
+                assertTrue(firstAttempt is ErrorResult)
+                assertEquals(1, server.requestCount)
 
-            imageLoader.memoryCache?.clear()
-            val subsequentDiskRead =
-                imageLoader.execute(
-                    buildReaderPageImageRequest(
-                        context = context,
-                        imageUrl = imageUrl,
-                        previewMemoryCacheKey = previewKey,
-                        retry = 0,
-                    ),
-                )
-            assertTrue(subsequentDiskRead is SuccessResult)
-            assertEquals(DataSource.DISK, (subsequentDiskRead as SuccessResult).dataSource)
-            assertEquals(2, server.requestCount)
+                val cachedCorruptAttempt =
+                    imageLoader.execute(
+                        buildReaderPageImageRequest(
+                            context = context,
+                            imageUrl = imageUrl,
+                            previewMemoryCacheKey = previewKey,
+                            retry = 0,
+                        ),
+                    )
+                assertTrue(cachedCorruptAttempt is ErrorResult)
+                assertEquals(1, server.requestCount)
+
+                val retryAttempt =
+                    imageLoader.execute(
+                        buildReaderPageImageRequest(
+                            context = context,
+                            imageUrl = imageUrl,
+                            previewMemoryCacheKey = previewKey,
+                            retry = 1,
+                        ),
+                    )
+                assertTrue(retryAttempt is SuccessResult)
+                assertEquals(DataSource.NETWORK, (retryAttempt as SuccessResult).dataSource)
+                assertEquals(2, server.requestCount)
+
+                imageLoader.memoryCache?.clear()
+                val subsequentDiskRead =
+                    imageLoader.execute(
+                        buildReaderPageImageRequest(
+                            context = context,
+                            imageUrl = imageUrl,
+                            previewMemoryCacheKey = previewKey,
+                            retry = 0,
+                        ),
+                    )
+                assertTrue(subsequentDiskRead is SuccessResult)
+                assertEquals(DataSource.DISK, (subsequentDiskRead as SuccessResult).dataSource)
+                assertEquals(2, server.requestCount)
+            }
         }
 
     private fun validPng(): ByteArray {

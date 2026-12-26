@@ -53,11 +53,14 @@ class UpdateRepositoryTest {
             enqueueManifest(versionCode = 68)
             val cookies = SessionCookieStore(context, server.url("/"), backgroundScope)
             val baseApi = ApiClient.create(cookies, server.url("/").toString())
+            // Decode over MockWebServer outside withTimeout so TestCoroutineScheduler does not
+            // fast-forward virtual time to 10s while awaiting OkHttp's real-thread callback.
+            val wireManifest = baseApi.androidUpdate()
             val delayedApi =
                 object : AnimeStreamApi by baseApi {
                     override suspend fun androidUpdate(): AndroidUpdateManifest {
                         delay(5_500L)
-                        return baseApi.androidUpdate()
+                        return wireManifest
                     }
                 }
             val repository =
@@ -71,6 +74,7 @@ class UpdateRepositoryTest {
 
             val result = repository.check(currentVersionCode = 67)
 
+            assertEquals(1, server.requestCount)
             assertTrue(result is UpdateCheckResult.Available)
             assertEquals(68, (result as UpdateCheckResult.Available).update.versionCode)
             assertEquals(0L, store.snapshot().lastFailureAt)
