@@ -5,6 +5,7 @@ import type {
   PublicAnimeService,
   SortType,
 } from '@/lib/public-api-types';
+import { publicApiErrorResponse } from '@/lib/server/http/api-errors';
 import { PUBLIC_READ_CACHE_CONTROL } from '@/lib/server/shared/stale-read-cache';
 
 export type { ListAnimesOptions } from '@/lib/public-api-types';
@@ -46,11 +47,7 @@ export function createListAnimesHandler(listAnimes: ListAnimesDependency) {
         headers: { 'Cache-Control': PUBLIC_READ_CACHE_CONTROL },
       });
     } catch (e) {
-      console.error(e);
-      return NextResponse.json(
-        { error: e instanceof Error ? e.message : 'Failed' },
-        { status: 500 },
-      );
+      return publicApiErrorResponse(e, { scope: '[api/animes]', fallback: 'Failed' });
     }
   };
 }

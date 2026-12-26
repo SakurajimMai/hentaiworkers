@@ -4,12 +4,9 @@ import { db, pool, withDbRetry } from '@/lib/db';
 import {
   animeTags,
   animes,
-  mediaSources,
   tags,
-  userEvents,
-  userFavorites,
-  userWatchProgress,
 } from '@/lib/schema';
+import { deleteAnimeAndDependents } from './mariadb-admin-catalog-repository';
 import type {
   AnimeDetail,
   AnimeSimilarItem,
@@ -30,7 +27,7 @@ import type {
 } from '../../catalog/ports/catalog-write-repository';
 import type { CatalogPageLookup } from '../../catalog/ports/catalog-read-repository';
 import { catalogPageForPrecedingCount } from '@/lib/catalog-page';
-import { normalizeListQuery } from '../../catalog/domain/recommendation';
+import { escapeLike, normalizeListQuery } from '../../catalog/domain/recommendation';
 import { nowIso } from '@/lib/utils';
 
 function activeAnimeCondition() {
@@ -69,9 +66,9 @@ export class MariaDbCatalogRepository
       const conditions = [];
       if (activeOnly) conditions.push(activeAnimeCondition());
       if (input.search) {
-        const needle = input.search.trim();
+        const needle = input.search.trim().slice(0, 100);
         if (needle) {
-          const searchLike = `%${needle}%`;
+          const searchLike = `%${escapeLike(needle)}%`;
           conditions.push(
             sql`(
               ${animes.title} LIKE ${searchLike}
@@ -408,13 +405,7 @@ export class MariaDbCatalogRepository
   async deleteAnime(id: number): Promise<void> {
     return withDbRetry(async () => {
       await db.transaction(async (tx) => {
-        await tx.delete(animeTags).where(eq(animeTags.animeId, id));
-        await tx.delete(mediaSources).where(eq(mediaSources.animeId, id));
-        await tx.delete(userWatchProgress).where(eq(userWatchProgress.animeId, id));
-        await tx.delete(userFavorites).where(eq(userFavorites.animeId, id));
-        await tx.delete(userEvents).where(eq(userEvents.animeId, id));
-        await tx.execute(sql`DELETE FROM user_list_items WHERE anime_id = ${id}`);
-        await tx.delete(animes).where(eq(animes.id, id));
+        await deleteAnimeAndDependents(tx, id);
       });
     });
   }

@@ -1,6 +1,5 @@
 import { ValidatedForm } from '@/components/validated-form';
 import { getSystemSettingsService } from '@/lib/server/system';
-import { requireAdmin } from '@/lib/auth';
 import { AdminMangaPublishSecret } from '@/components/admin-manga-publish-secret';
 import { AdsFeedSlotsEditor } from '@/components/admin/ads-feed-slots-editor';
 import { AdSizeFields } from '@/components/admin/ad-size-fields';
@@ -14,6 +13,7 @@ import {
   actionSendSmtpTest,
   actionSyncAdsterra,
 } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +22,7 @@ export default async function AdminSystemSettingsPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string; reason?: string; n?: string }>;
 }) {
-  await requireAdmin();
+  await requireAdminOrNotFound();
   const sp = await searchParams;
   const view = await getSystemSettingsService().getAdminView();
 
@@ -338,7 +338,7 @@ export default async function AdminSystemSettingsPage({
             </label>
           </div>
           <p className="font-ui text-[12px] text-soft">
-            用户名一般为完整邮箱。只填本地部分（如 admin）时，发送与保存会自动补上发件人域名。
+            按邮件服务商要求原样保存（如完整邮箱 no-reply@example.com 或独立登录名 apikey），不会自动补全发件人域名。
           </p>
         </section>
 

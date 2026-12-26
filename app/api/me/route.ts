@@ -1,22 +1,23 @@
-import { NextResponse } from 'next/server';
 import { getIdentityService } from '@/lib/server/identity';
+import { meError, meJson } from './http';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const user = await getIdentityService().getCurrentUser();
-  if (!user) {
-    return NextResponse.json({ user: null }, { status: 200, headers: { 'Cache-Control': 'no-store' } });
-  }
-  return NextResponse.json(
-    {
+  try {
+    const user = await getIdentityService().getCurrentUser();
+    if (!user) {
+      return meJson({ user: null });
+    }
+    return meJson({
       user: {
         id: user.id,
         username: user.username,
         displayName: user.displayName,
         role: user.role,
       },
-    },
-    { headers: { 'Cache-Control': 'no-store' } },
-  );
+    });
+  } catch (error) {
+    return meError(error);
+  }
 }

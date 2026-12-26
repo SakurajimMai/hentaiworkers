@@ -1,8 +1,11 @@
 import { ValidatedForm } from '@/components/validated-form';
+import { ConfirmSubmitButton } from '@/components/confirm-submit-button';
 import { inArray, like, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { animeTags, tags } from '@/lib/schema';
+import { escapeLike } from '@/lib/server/catalog/domain/recommendation';
 import { actionDeleteTag, actionSaveTag } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 import { AdminPagination } from '@/components/admin/admin-pagination';
 
 export const dynamic = 'force-dynamic';
@@ -14,14 +17,15 @@ export default async function AdminTagsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await requireAdminOrNotFound();
   const sp = await searchParams;
-  const q = typeof sp.q === 'string' ? sp.q.trim() : '';
+  const q = typeof sp.q === 'string' ? sp.q.trim().slice(0, 100) : '';
   const error = typeof sp.error === 'string' ? sp.error : '';
   const linkedCount = typeof sp.count === 'string' ? sp.count : '';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
   const offset = (page - 1) * PAGE_SIZE;
 
-  const where = q ? like(tags.name, `%${q}%`) : undefined;
+  const where = q ? like(tags.name, `%${escapeLike(q)}%`) : undefined;
   const rows = await db
     .select()
     .from(tags)
@@ -142,9 +146,14 @@ export default async function AdminTagsPage({
                 <td>
                   <form action={actionDeleteTag}>
                     <input type="hidden" name="id" value={tag.id} />
-                    <button type="submit" className="admin-btn-action-danger !py-1">
+                    <ConfirmSubmitButton
+                      title="删除里番标签"
+                      message={`确定删除标签「${tag.name}」？此操作不可恢复。`}
+                      className="admin-btn-action-danger !py-1"
+                      confirmLabel="删除"
+                    >
                       删除
-                    </button>
+                    </ConfirmSubmitButton>
                   </form>
                 </td>
               </tr>

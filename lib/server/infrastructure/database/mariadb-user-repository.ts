@@ -60,12 +60,18 @@ export class MariaDbUserRepository implements UserRepository {
       if (input.displayName !== undefined) patch.displayName = input.displayName;
       if (input.isActive !== undefined) patch.isActive = input.isActive;
       if (input.passwordHash !== undefined) patch.passwordHash = input.passwordHash;
-      if (Object.keys(patch).length === 0 && !input.bumpSessionVersion) return;
+      const shouldBumpSessionVersion =
+        Boolean(input.bumpSessionVersion)
+        || input.role !== undefined
+        || input.isActive !== undefined;
+      if (Object.keys(patch).length === 0 && !shouldBumpSessionVersion) return;
 
       await db.transaction(async (tx) => {
         await tx.update(users).set({
           ...patch,
-          ...(input.bumpSessionVersion ? { sessionVersion: sql`${users.sessionVersion} + 1` } : {}),
+          ...(shouldBumpSessionVersion
+            ? { sessionVersion: sql`${users.sessionVersion} + 1` }
+            : {}),
         }).where(eq(users.id, id));
         // A pending registration cannot later undo an administrator's role/status decision.
         if (input.role !== undefined || input.isActive !== undefined) {

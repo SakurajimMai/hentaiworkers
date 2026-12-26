@@ -603,6 +603,7 @@ export async function actionSaveSystemSettings(formData: FormData): Promise<void
     });
     revalidateTag(SITE_META_CACHE_TAG);
     revalidatePath('/', 'layout');
+    revalidatePath('/opengraph-image');
     revalidatePath('/admin/settings');
     revalidatePath('/');
     revalidatePath('/login');
@@ -649,6 +650,7 @@ export async function actionSyncAdsterra(formData: FormData): Promise<void> {
     const result = await getSystemSettingsService().syncAdsterra({ apiKey });
     revalidateTag(SITE_META_CACHE_TAG);
     revalidatePath('/', 'layout');
+    revalidatePath('/opengraph-image');
     revalidatePath('/admin/settings');
     revalidatePath('/');
     revalidatePath('/login');

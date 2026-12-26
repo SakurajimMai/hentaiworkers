@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { IdentityService } from '../../lib/server/identity/application/identity-service';
+import { sealData } from 'iron-session';
+import {
+  IdentityService,
+  MAX_PASSWORD_LENGTH,
+} from '../../lib/server/identity/application/identity-service';
+import {
+  IronSessionAdapter,
+  type SessionCookieStore,
+} from '../../lib/server/infrastructure/auth/iron-session-adapter';
 import type { PasswordHasher } from '../../lib/server/identity/ports/password-hasher';
 import type { SessionPort } from '../../lib/server/identity/ports/session';
 import type {
@@ -302,4 +310,138 @@ test('only administrators can delete ordinary users; admin accounts are protecte
   assert.equal(await users.findById(ordinary.id), null);
   sessions.data = oldSession;
   await assert.rejects(() => service.requireUser());
+});
+
+test('IronSessionAdapter.destroy tolerates read-only RSC cookies while clearing writable cookies', async () => {
+  const secret = 'x'.repeat(32);
+  const env = { SESSION_SECRET: secret, NODE_ENV: 'test' };
+  const users = new MemoryUsers();
+  const passwords = new PlainHasher();
+  const user = await users.create({
+    username: 'stale@example.com',
+    passwordHash: 'hash:password1',
+    role: 'admin',
+    isActive: 1,
+  });
+  // Bump user sessionVersion to 2 in DB while browser still carries sessionVersion=1 cookie.
+  await users.update(user.id, { bumpSessionVersion: true });
+  assert.equal((await users.findById(user.id))?.sessionVersion, 2);
+
+  const sealedStaleCookie = await sealData(
+    {
+      userId: user.id,
+      username: user.username,
+      role: 'admin',
+      sessionVersion: 1,
+      isLoggedIn: true,
+    } satisfies SessionData,
+    { password: secret },
+  );
+
+  let readOnlySetAttempts = 0;
+  const readOnlyCookies = {
+    get(name: string) {
+      return name === SESSION_COOKIE_NAME
+        ? { name: SESSION_COOKIE_NAME, value: sealedStaleCookie }
+        : undefined;
+    },
+    set() {
+      readOnlySetAttempts += 1;
+      throw new Error('Cookies can only be modified in a Server Action or Route Handler');
+    },
+  } as unknown as SessionCookieStore;
+
+  const rscAdapter = new IronSessionAdapter(env, async () => readOnlyCookies);
+  const rscService = new IdentityService(users, rscAdapter, passwords);
+
+  // RSC render path must cleanly return null instead of crashing with HTTP 500.
+  assert.equal(await rscService.getCurrentUser(), null);
+  assert.ok(readOnlySetAttempts >= 1);
+  await assert.rejects(
+    () => rscService.requireAdmin(),
+    (error: unknown) => error instanceof AppError && error.code === 'AUTH_REQUIRED',
+  );
+
+  // Writable Route Handler / Server Action cookie store still clears the cookie.
+  const writtenCookies: Array<{ name: string; value: string }> = [];
+  const writableCookies = {
+    get(name: string) {
+      return name === SESSION_COOKIE_NAME
+        ? { name: SESSION_COOKIE_NAME, value: sealedStaleCookie }
+        : undefined;
+    },
+    set(nameOrObj: string | { name: string; value: string }, value?: string) {
+      if (typeof nameOrObj === 'string') {
+        writtenCookies.push({ name: nameOrObj, value: value ?? '' });
+      } else {
+        writtenCookies.push({ name: nameOrObj.name, value: nameOrObj.value });
+      }
+    },
+  } as unknown as SessionCookieStore;
+
+  const routeAdapter = new IronSessionAdapter(env, async () => writableCookies);
+  await routeAdapter.destroy();
+  assert.equal(writtenCookies.length, 1);
+  assert.equal(writtenCookies[0]?.name, SESSION_COOKIE_NAME);
+  assert.equal(writtenCookies[0]?.value, '');
+});
+
+test('role/status updates bump sessionVersion and passwords over 256 chars are rejected before hasher', async () => {
+  const users = new MemoryUsers();
+  const sessions = new MemorySession();
+  let hashCalls = 0;
+  let verifyCalls = 0;
+  const countingPasswords: PasswordHasher = {
+    async hash(plain: string) {
+      hashCalls += 1;
+      return `hash:${plain}`;
+    },
+    async verify(plain: string, hash: string) {
+      verifyCalls += 1;
+      return hash === `hash:${plain}`;
+    },
+  };
+  const service = new IdentityService(users, sessions, countingPasswords);
+  const created = await service.createUser({
+    username: 'target@example.com',
+    password: 'password1',
+    role: 'admin',
+  });
+  assert.equal(created.sessionVersion, 1);
+
+  await service.updateUser(created.id, { role: 'user' });
+  assert.equal((await users.findById(created.id))?.sessionVersion, 2);
+
+  await service.updateUser(created.id, { isActive: 0 });
+  assert.equal((await users.findById(created.id))?.sessionVersion, 3);
+
+  const hashesBeforeOversize = hashCalls;
+  const verifiesBeforeOversize = verifyCalls;
+  const oversize = 'p'.repeat(MAX_PASSWORD_LENGTH + 1);
+
+  assert.equal(await service.login('target@example.com', oversize), null);
+  assert.equal(verifyCalls, verifiesBeforeOversize, 'oversized login password must not invoke bcrypt');
+
+  await assert.rejects(
+    () => service.createUser({ username: 'huge@example.com', password: oversize, role: 'user' }),
+    AppError,
+  );
+  await assert.rejects(
+    () => service.prepareRegistration({ email: 'huge@example.com', password: oversize }),
+    AppError,
+  );
+  await assert.rejects(
+    () => service.setPassword(created.id, oversize),
+    AppError,
+  );
+  await assert.rejects(
+    () => service.changePassword(created.id, oversize, 'valid-next-pass'),
+    AppError,
+  );
+  await assert.rejects(
+    () => service.changePassword(created.id, 'password1', oversize),
+    AppError,
+  );
+  assert.equal(hashCalls, hashesBeforeOversize);
+  assert.equal(verifyCalls, verifiesBeforeOversize);
 });

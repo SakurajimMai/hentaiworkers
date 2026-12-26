@@ -32,7 +32,7 @@ export async function isMangaEnabled(): Promise<boolean> {
   }
 }
 
-/** Reader switches; an unreadable setting keeps the default proxied, scheduled pipeline. */
+/** Reader switches; an unreadable setting keeps the default scheduled image-loading pipeline. */
 export async function getMangaReaderConfig(): Promise<Readonly<{ directImages: boolean }>> {
   try {
     return await getSystemSettingsService().getMangaReaderConfig();

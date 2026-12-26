@@ -5,6 +5,7 @@ import {
   actionDeleteManga,
   actionToggleManga,
 } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 import { listAdminMangas } from '@/lib/server/manga-admin';
 import { IconSearch } from '@/components/icons';
 
@@ -24,6 +25,7 @@ export default async function AdminMangasPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await requireAdminOrNotFound();
   const sp = await searchParams;
   const q = typeof sp.q === 'string' ? sp.q : '';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);

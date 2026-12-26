@@ -1,6 +1,5 @@
 import { ValidatedForm } from '@/components/validated-form';
 import Link from 'next/link';
-import { requireAdmin } from '@/lib/auth';
 import { listAdminMangaTagUsage } from '@/lib/server/manga-admin';
 import { getSystemSettingsService } from '@/lib/server/system';
 import { AdminPagination } from '@/components/admin/admin-pagination';
@@ -11,6 +10,7 @@ import {
   actionDeleteMangaTag,
   actionRenameMangaTag,
 } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +21,7 @@ export default async function AdminMangaTagsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireAdmin();
+  await requireAdminOrNotFound();
   const sp = await searchParams;
   const q = typeof sp.q === 'string' ? sp.q.trim() : '';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);

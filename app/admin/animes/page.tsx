@@ -2,11 +2,13 @@ import Link from 'next/link';
 import { sql, like, or, desc } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { animes } from '@/lib/schema';
+import { escapeLike } from '@/lib/server/catalog/domain/recommendation';
 import {
   actionBatchAnimes,
   actionDeleteAnime,
   actionToggleAnime,
 } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 import { AdminPagination } from '@/components/admin/admin-pagination';
 import { AnimesBatchList } from '@/components/admin/animes-batch-list';
 
@@ -19,16 +21,18 @@ export default async function AdminAnimesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await requireAdminOrNotFound();
   const sp = await searchParams;
-  const q = typeof sp.q === 'string' ? sp.q : '';
+  const q = typeof sp.q === 'string' ? sp.q.trim().slice(0, 100) : '';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
   const ok = typeof sp.ok === 'string' ? sp.ok : '';
   const err = typeof sp.error === 'string' ? sp.error : '';
   const n = typeof sp.n === 'string' ? sp.n : '';
   const limit = 30;
   const offset = (page - 1) * limit;
+  const pattern = q ? `%${escapeLike(q)}%` : '';
   const where = q
-    ? or(like(animes.title, `%${q}%`), like(animes.titleJapanese, `%${q}%`))
+    ? or(like(animes.title, pattern), like(animes.titleJapanese, pattern))
     : undefined;
 
   const rows = await db

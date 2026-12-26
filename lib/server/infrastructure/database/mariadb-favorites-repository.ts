@@ -33,7 +33,22 @@ function mapFavoriteAnime(row: RowDataPacket): FavoriteAnimeListItem {
   };
 }
 
+async function findExistingFavoritesListId(userId: number): Promise<number | null> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM user_lists
+     WHERE user_id = ? AND list_type = 'favorites' AND is_system = 1
+     ORDER BY id ASC
+     LIMIT 1`,
+    [userId],
+  );
+  const listId = Number(rows[0]?.id ?? 0);
+  return listId > 0 ? listId : null;
+}
+
 async function ensureFavoritesListId(userId: number): Promise<number> {
+  const existingId = await findExistingFavoritesListId(userId);
+  if (existingId !== null) return existingId;
+
   await pool.query(
     `INSERT INTO user_lists (user_id, name, list_type, visibility, is_system, sort_order)
      SELECT ?, '收藏', 'favorites', 'private', 1, 0
@@ -45,7 +60,7 @@ async function ensureFavoritesListId(userId: number): Promise<number> {
     [userId, userId],
   );
 
-  // One-way backfill from legacy table when present (no dual-write back).
+  // One-way backfill from legacy table when the system list is first provisioned.
   try {
     await pool.query(
       `INSERT INTO user_list_items (list_id, anime_id, sort_order, created_at)
@@ -64,14 +79,7 @@ async function ensureFavoritesListId(userId: number): Promise<number> {
     /* user_favorites may be empty or absent on fresh installs */
   }
 
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT id FROM user_lists
-     WHERE user_id = ? AND list_type = 'favorites' AND is_system = 1
-     ORDER BY id ASC
-     LIMIT 1`,
-    [userId],
-  );
-  const listId = Number(rows[0]?.id ?? 0);
+  const listId = await findExistingFavoritesListId(userId);
   if (!listId) {
     throw new Error('Failed to resolve system favorites list');
   }

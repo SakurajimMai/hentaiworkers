@@ -1,5 +1,10 @@
 import { NextRequest } from 'next/server';
 import { getFavoritesService, getIdentityService } from '@/lib/server/identity';
+import {
+  assertTrustedOrigin,
+  parseJsonObject,
+  parsePositiveIntId,
+} from '@/lib/server/http/request-guards';
 import { listMangaFavorites, toggleMangaFavorite, isMangaFavorite } from '@/lib/server/manga-favorites';
 import { AppError } from '@/lib/server/shared/errors';
 import { meError, meJson } from '../http';
@@ -22,29 +27,30 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as {
-      kind?: string;
-      id?: number;
-      favorited?: boolean;
-    };
+    assertTrustedOrigin(req);
+    const body = await parseJsonObject(req);
     const kind = body.kind === 'manga' ? 'manga' : body.kind === 'anime' ? 'anime' : null;
-    const id = Number(body.id);
-    if (!kind || !Number.isInteger(id) || id <= 0) {
+    if (!kind) {
       throw new AppError('RESULT_INVALID', '无效的收藏对象', 400);
+    }
+    const id = parsePositiveIntId(body.id, '无效的收藏对象');
+    if (body.favorited !== undefined && typeof body.favorited !== 'boolean') {
+      throw new AppError('RESULT_INVALID', '无效的收藏状态', 400);
     }
 
     let favorited: boolean;
     if (kind === 'anime') {
-      if (typeof body.favorited === 'boolean') {
-        const current = await getFavoritesService().isFavorite(id);
-        if (current !== body.favorited) {
-          await getFavoritesService().toggle(id);
-        }
-        favorited = body.favorited;
+      if (body.favorited === true) {
+        await getFavoritesService().add(id);
+        favorited = true;
+      } else if (body.favorited === false) {
+        await getFavoritesService().remove(id);
+        favorited = false;
       } else {
         favorited = (await getFavoritesService().toggle(id)).favorited;
       }
     } else if (typeof body.favorited === 'boolean') {
+      await getIdentityService().requireUser();
       const current = await isMangaFavorite(id);
       if (current !== body.favorited) {
         await toggleMangaFavorite(id);

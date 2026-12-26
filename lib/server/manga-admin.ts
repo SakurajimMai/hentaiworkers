@@ -1,6 +1,8 @@
 import { and, desc, eq, inArray, like, or, sql } from 'drizzle-orm';
 import { AppError } from '@/lib/server/shared/errors';
 import { db, withDbRetry } from '@/lib/db';
+import { escapeLike } from '@/lib/server/catalog/domain/recommendation';
+import { clearTopMangaTagsCache } from '@/lib/manga-service';
 import { mangaTagSql } from '@/lib/server/manga-tag-query';
 import {
   normalizeMangaTagQuery,
@@ -67,12 +69,13 @@ export async function listAdminMangas(params?: {
 }): Promise<AdminMangaListResult> {
   const page = Math.max(1, params?.page ?? 1);
   const limit = Math.min(100, Math.max(1, params?.limit ?? 30));
-  const q = params?.q?.trim();
+  const q = params?.q?.trim().slice(0, 100);
+  const pattern = q ? `%${escapeLike(q)}%` : '';
   const where = q
     ? or(
-        like(mangas.title, `%${q}%`),
-        like(mangas.slug, `%${q}%`),
-        like(mangas.sourceChatTitle, `%${q}%`),
+        like(mangas.title, pattern),
+        like(mangas.slug, pattern),
+        like(mangas.sourceChatTitle, pattern),
       )
     : undefined;
 
@@ -420,6 +423,7 @@ export async function updateAdminManga(input: {
         .where(eq(mangas.id, id));
     }),
   );
+  clearTopMangaTagsCache();
 }
 
 export type AdminMangaTagUsage = Readonly<{
@@ -471,9 +475,11 @@ export async function renameAdminMangaTag(from: string, to: string): Promise<num
 
   return withDbRetry(() =>
     db.transaction(async (tx) => {
+      const tagFilter = mangaTagSql(source);
       const rows = await tx
         .select({ id: mangas.id, ...tagColumns })
-        .from(mangas);
+        .from(mangas)
+        .where(tagFilter);
       let affected = 0;
       for (const row of rows) {
         const current = parseMangaTags(row.tags, row);
@@ -490,7 +496,10 @@ export async function renameAdminMangaTag(from: string, to: string): Promise<num
       }
       return affected;
     }),
-  );
+  ).then((affected) => {
+    if (affected > 0) clearTopMangaTagsCache();
+    return affected;
+  });
 }
 
 /** Remove a manga tag from every manga row. Returns affected rows. */
@@ -502,9 +511,11 @@ export async function removeAdminMangaTag(tag: string): Promise<number> {
 
   return withDbRetry(() =>
     db.transaction(async (tx) => {
+      const tagFilter = mangaTagSql(needle);
       const rows = await tx
         .select({ id: mangas.id, ...tagColumns })
-        .from(mangas);
+        .from(mangas)
+        .where(tagFilter);
       let affected = 0;
       for (const row of rows) {
         const current = parseMangaTags(row.tags, row);
@@ -521,7 +532,10 @@ export async function removeAdminMangaTag(tag: string): Promise<number> {
       }
       return affected;
     }),
-  );
+  ).then((affected) => {
+    if (affected > 0) clearTopMangaTagsCache();
+    return affected;
+  });
 }
 
 export async function setAdminMangaPublished(id: number, isPublished: number): Promise<void> {
@@ -535,6 +549,25 @@ export async function setAdminMangaPublished(id: number, isPublished: number): P
       throw new AppError('RESULT_INVALID', '漫画不存在', 404);
     }
   });
+  clearTopMangaTagsCache();
+}
+
+async function executeOptionalMangaCleanup(
+  executor: { execute: typeof db.execute },
+  statement: ReturnType<typeof sql>,
+): Promise<void> {
+  try {
+    await executor.execute(statement);
+  } catch (error) {
+    const cause =
+      error && typeof error === 'object' && 'cause' in error
+        ? (error as { cause?: { code?: string; errno?: number } }).cause
+        : undefined;
+    const code = (error as { code?: string })?.code ?? cause?.code;
+    const errno = (error as { errno?: number })?.errno ?? cause?.errno;
+    if (code === 'ER_NO_SUCH_TABLE' || errno === 1146) return;
+    throw error;
+  }
 }
 
 export async function deleteAdminManga(id: number): Promise<void> {
@@ -553,7 +586,12 @@ export async function deleteAdminManga(id: number): Promise<void> {
         await tx.delete(mangaPages).where(inArray(mangaPages.chapterId, chapterIds));
         await tx.delete(mangaChapters).where(inArray(mangaChapters.id, chapterIds));
       }
+      await executeOptionalMangaCleanup(tx, sql`DELETE FROM manga_favorites WHERE manga_id = ${id}`);
+      await executeOptionalMangaCleanup(tx, sql`DELETE FROM manga_reading_progress WHERE manga_id = ${id}`);
+      await executeOptionalMangaCleanup(tx, sql`DELETE FROM manga_view_days WHERE manga_id = ${id}`);
+      await executeOptionalMangaCleanup(tx, sql`DELETE FROM manga_view_dedup WHERE manga_id = ${id}`);
       await tx.delete(mangas).where(eq(mangas.id, id));
     }),
   );
+  clearTopMangaTagsCache();
 }

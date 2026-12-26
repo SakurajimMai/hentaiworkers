@@ -50,7 +50,10 @@ import type {
   TagSummary,
 } from '../../lib/public-api-types';
 import type { MangaListResult } from '../../lib/manga-service';
-import { ANDROID_UPDATE_CACHE_CONTROL } from '../../lib/server/android-update';
+import {
+  ANDROID_UPDATE_CACHE_CONTROL,
+  AndroidUpdateNotConfiguredError,
+} from '../../lib/server/android-update';
 import { PUBLIC_READ_CACHE_CONTROL } from '../../lib/server/shared/stale-read-cache';
 import adsFixtureJson from './fixtures/ads.json';
 import androidUpdateFixtureJson from './fixtures/android-update.json';
@@ -491,8 +494,19 @@ test('Android 更新清单保持 200 黄金响应、缓存头和 502 错误结�
   assert.deepEqual(await responseJson(successResponse), androidUpdateFixture);
   assert.equal(successResponse.headers.get('cache-control'), ANDROID_UPDATE_CACHE_CONTROL);
   assert.equal(failureResponse.status, 502);
+  assert.equal(failureResponse.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await responseJson(failureResponse), {
     error: 'Update metadata unavailable',
+  });
+
+  const unconfigured = createAndroidUpdateHandler(async () => {
+    throw new AndroidUpdateNotConfiguredError();
+  });
+  const unconfiguredResponse = await unconfigured();
+  assert.equal(unconfiguredResponse.status, 404);
+  assert.equal(unconfiguredResponse.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await responseJson(unconfiguredResponse), {
+    error: 'Android updates are not configured',
   });
 });
 
@@ -557,10 +571,90 @@ test('漫画列表保持功能关闭 404 和依赖异常 500 契约', async () =
 
   assert.equal(disabledResponse.status, 404);
   assert.deepEqual(await responseJson(disabledResponse), { error: 'Manga disabled' });
-  assert.equal(disabledResponse.headers.get('cache-control'), null);
+  assert.equal(disabledResponse.headers.get('cache-control'), 'no-store');
   assert.equal(failureResponse.status, 500);
   assert.deepEqual(await responseJson(failureResponse), { error: 'synthetic manga failure' });
-  assert.equal(failureResponse.headers.get('cache-control'), null);
+  assert.equal(failureResponse.headers.get('cache-control'), 'no-store');
+});
+
+test('公开路由在 SQL/驱动异常时剥离内部查询细节并设置 Cache-Control: no-store', async () => {
+  const makeSqlLeak = () => {
+    const driverErr = Object.assign(
+      new Error("Table 'anime.animes' doesn't exist"),
+      {
+        code: 'ER_NO_SUCH_TABLE',
+        errno: 1146,
+        sqlState: '42S02',
+        sqlMessage: "Table 'anime.animes' doesn't exist",
+      },
+    );
+    const drizzleErr = new Error(
+      'Failed query: select `id`, `title` from `animes` where `animes`.`id` = ?\nparams: 42',
+      { cause: driverErr },
+    );
+    drizzleErr.name = 'DrizzleQueryError';
+    return drizzleErr;
+  };
+
+  const responses = await withMutedConsoleError(async () =>
+    Promise.all([
+      createListAnimesHandler(async () => {
+        throw makeSqlLeak();
+      })(new NextRequest('http://fixture.invalid/api/animes')),
+      createAnimeDetailHandler({
+        getAnimeById: async () => {
+          throw makeSqlLeak();
+        },
+        recordView: async () => undefined,
+        scheduleAfter: () => undefined,
+      })(new Request('http://fixture.invalid'), { params: Promise.resolve({ id: '42' }) }),
+      createSimilarAnimesHandler(async () => {
+        throw makeSqlLeak();
+      })(new Request('http://fixture.invalid'), { params: Promise.resolve({ id: '42' }) }),
+      createTagsHandler(async () => {
+        throw makeSqlLeak();
+      })(new NextRequest('http://fixture.invalid/api/tags')),
+      createAdsHandler(async () => {
+        throw makeSqlLeak();
+      })(),
+      createListMangasHandler(async () => {
+        throw makeSqlLeak();
+      })(new NextRequest('http://fixture.invalid/api/mangas')),
+      createMangaChapterHandler({
+        isMangaEnabled: async () => true,
+        loadReaderConfig: async () => ({ directImages: false }),
+        loadReaderData: async () => {
+          throw makeSqlLeak();
+        },
+        recordView: async () => undefined,
+        scheduleAfter: () => undefined,
+      })(new Request('http://fixture.invalid'), {
+        params: Promise.resolve({ id: '42', number: '1' }),
+      }),
+      createHealthHandler(
+        async () => {
+          throw makeSqlLeak();
+        },
+        () => healthFixture.success.features,
+      )(),
+    ]),
+  );
+
+  for (const res of responses.slice(0, -1)) {
+    assert.equal(res.status, 500);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const payload = (await responseJson(res)) as { error: string };
+    assert.equal(payload.error, 'Internal server error');
+    assert.doesNotMatch(payload.error, /Failed query|params:|ER_|animes/i);
+  }
+
+  const healthRes = responses.at(-1)!;
+  assert.equal(healthRes.status, 500);
+  assert.equal(healthRes.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await responseJson(healthRes), {
+    ok: false,
+    error: 'Internal server error',
+  });
 });
 
 test('健康检查保持成功和失败黄金契约', async () => {

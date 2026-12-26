@@ -13,6 +13,7 @@ async function ensureUsersTable() {
       role ENUM('user','admin') NOT NULL DEFAULT 'user',
       display_name VARCHAR(128) NULL,
       is_active TINYINT NOT NULL DEFAULT 1,
+      session_version INT NOT NULL DEFAULT 1,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       UNIQUE KEY users_username_uidx (username)

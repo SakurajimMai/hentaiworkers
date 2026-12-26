@@ -1,9 +1,9 @@
 import { ValidatedForm } from '@/components/validated-form';
 import Link from 'next/link';
-import { requireAdmin } from '@/lib/auth';
 import { getSystemSettingsService } from '@/lib/server/system';
 import { isOutboundMailReady } from '@/lib/server/system/domain/settings';
 import { actionChangePassword } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,7 +30,7 @@ export default async function AdminAccountPage({
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
-  const admin = await requireAdmin();
+  const admin = await requireAdminOrNotFound();
   const sp = await searchParams;
   const view = await getSystemSettingsService().getAdminView();
   const mailReady = isOutboundMailReady(view.smtp);

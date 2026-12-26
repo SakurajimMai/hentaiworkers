@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 import type { AnimeDetail, PublicAnimeService } from '@/lib/public-api-types';
+import {
+  isSensitiveInternalError,
+  NO_STORE_HEADERS,
+  publicApiErrorResponse,
+} from '@/lib/server/http/api-errors';
 
 export type GetAnimeByIdDependency = (id: number) => Promise<AnimeDetail | null>;
 export type AnimeDetailServiceLoader = () => Promise<
@@ -40,17 +45,20 @@ export function createAnimeDetailHandler(dependencies: AnimeDetailHandlerDepende
       const { id: idStr } = await params;
       const id = parseInt(idStr, 10);
       if (!Number.isFinite(id)) {
-        return NextResponse.json({ error: 'Not found' }, { status: 404 });
+        return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE_HEADERS });
       }
       const anime = await dependencies.getAnimeById(id);
-      if (!anime) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      if (!anime) {
+        return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE_HEADERS });
+      }
       scheduleViewTask(anime.id);
       return NextResponse.json(anime);
     } catch (e) {
-      return NextResponse.json(
-        { error: e instanceof Error ? e.message : 'Failed' },
-        { status: 500 },
-      );
+      return publicApiErrorResponse(e, {
+        scope: '[api/animes/[id]]',
+        fallback: 'Failed',
+        log: isSensitiveInternalError(e),
+      });
     }
   };
 }

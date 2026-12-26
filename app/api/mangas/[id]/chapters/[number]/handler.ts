@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 import type { MangaReaderData } from '@/lib/manga-service';
+import {
+  isSensitiveInternalError,
+  NO_STORE_HEADERS,
+  publicApiErrorResponse,
+} from '@/lib/server/http/api-errors';
 
 export type MangaReaderDataLoader = (
   identifier: string,
@@ -31,23 +36,32 @@ export function createMangaChapterHandler(dependencies: MangaChapterHandlerDepen
   ) {
     try {
       if (!(await dependencies.isMangaEnabled())) {
-        return NextResponse.json({ error: 'Manga disabled' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Manga disabled' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
       }
 
       const { id, number: numberRaw } = await params;
       const number = parseInt(numberRaw, 10);
       if (!Number.isFinite(number) || number < 1) {
-        return NextResponse.json({ error: 'Not found' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Not found' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
       }
 
       const readerData = await dependencies.loadReaderData(id, number);
       if (!readerData) {
-        return NextResponse.json({ error: 'Not found' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Not found' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
       }
 
       scheduleViewTask(readerData.manga.id);
       // A setting that cannot be read must not cost the reader its chapter: fall back to the
-      // proxied pipeline every app build understands.
+      // default scheduled image-loading pipeline.
       const readerConfig = await dependencies.loadReaderConfig().catch(() => ({ directImages: false }));
       return NextResponse.json({
         manga: {
@@ -59,10 +73,11 @@ export function createMangaChapterHandler(dependencies: MangaChapterHandlerDepen
         directImages: readerConfig.directImages,
       });
     } catch (error) {
-      return NextResponse.json(
-        { error: error instanceof Error ? error.message : 'Failed' },
-        { status: 500 },
-      );
+      return publicApiErrorResponse(error, {
+        scope: '[api/mangas/chapters]',
+        fallback: 'Failed',
+        log: isSensitiveInternalError(error),
+      });
     }
   };
 }

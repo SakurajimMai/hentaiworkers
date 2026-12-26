@@ -3,6 +3,7 @@ import type {
   MangaListResult as MangaServiceListResponse,
   MangaRank,
 } from '@/lib/manga-service';
+import { NO_STORE_HEADERS, publicApiErrorResponse } from '@/lib/server/http/api-errors';
 import { PUBLIC_READ_CACHE_CONTROL } from '@/lib/server/shared/stale-read-cache';
 
 export type ListMangasOptions = Readonly<{
@@ -50,7 +51,10 @@ export function createListMangasHandler(listMangas: ListMangasDependency) {
       const result = await listMangas({ page, limit, q, tag, rank });
 
       if (!result) {
-        return NextResponse.json({ error: 'Manga disabled' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Manga disabled' },
+          { status: 404, headers: NO_STORE_HEADERS },
+        );
       }
 
       return NextResponse.json(
@@ -66,11 +70,7 @@ export function createListMangasHandler(listMangas: ListMangasDependency) {
         { headers: { 'Cache-Control': PUBLIC_READ_CACHE_CONTROL } },
       );
     } catch (error) {
-      console.error(error);
-      return NextResponse.json(
-        { error: error instanceof Error ? error.message : 'Failed' },
-        { status: 500 },
-      );
+      return publicApiErrorResponse(error, { scope: '[api/mangas]', fallback: 'Failed' });
     }
   };
 }

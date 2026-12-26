@@ -5,6 +5,7 @@ import { animes, mangas, tags, users } from '@/lib/schema';
 import { listAdminMangas } from '@/lib/server/manga-admin';
 import { getSystemSettingsService } from '@/lib/server/system';
 import { isOutboundMailReady } from '@/lib/server/system/domain/settings';
+import { requireAdminOrNotFound } from './auth';
 
 import {
   IconAlert,
@@ -21,6 +22,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 export default async function AdminDashboard() {
+  await requireAdminOrNotFound();
   const [[animeCount], [mangaCount], [tagCount], [userCount], [activeCount], settings] =
     await Promise.all([
       db.select({ count: sql<number>`count(*)` }).from(animes),

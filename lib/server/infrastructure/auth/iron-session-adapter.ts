@@ -7,11 +7,16 @@ import {
 } from '../../identity/session-config';
 import type { SessionPort } from '../../identity/ports/session';
 
+export type SessionCookieStore = Pick<Awaited<ReturnType<typeof cookies>>, 'get' | 'set'>;
+
 export class IronSessionAdapter implements SessionPort {
-  constructor(private readonly env: SessionEnv = process.env) {}
+  constructor(
+    private readonly env: SessionEnv = process.env,
+    private readonly loadCookies: () => Promise<SessionCookieStore> = cookies,
+  ) {}
 
   private async session() {
-    return getIronSession<SessionData>(await cookies(), createSessionOptions(this.env));
+    return getIronSession<SessionData>(await this.loadCookies(), createSessionOptions(this.env));
   }
 
   async get(): Promise<SessionData> {
@@ -37,6 +42,11 @@ export class IronSessionAdapter implements SessionPort {
 
   async destroy(): Promise<void> {
     const session = await this.session();
-    session.destroy();
+    try {
+      session.destroy();
+    } catch {
+      // Next.js 15 RSC render cookies() is read-only; callers already treat the session as
+      // logged out, while Route Handlers and Server Actions still clear the cookie.
+    }
   }
 }

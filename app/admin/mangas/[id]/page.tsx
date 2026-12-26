@@ -14,6 +14,7 @@ import {
   actionSaveMangaPageUrls,
   actionToggleMangaChapter,
 } from '../../actions';
+import { requireAdminOrNotFound } from '../../auth';
 import {
   getAdminManga,
   listAdminMangaChapters,
@@ -54,6 +55,7 @@ export default async function AdminMangaDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await requireAdminOrNotFound();
   const { id: idString } = await params;
   if (!/^\d+$/.test(idString)) notFound();
   const id = Number(idString);

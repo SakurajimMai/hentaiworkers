@@ -1,6 +1,6 @@
-import { and, desc, eq, like, or, sql } from 'drizzle-orm';
+import { desc, eq, like, or, sql } from 'drizzle-orm';
 import type { MySqlTransaction } from 'drizzle-orm/mysql-core';
-import { db, pool, withDbRetry } from '@/lib/db';
+import { db, withDbRetry } from '@/lib/db';
 import {
   animeTags,
   animes,
@@ -11,6 +11,7 @@ import {
   userWatchProgress,
 } from '@/lib/schema';
 import { nowIso } from '@/lib/utils';
+import { escapeLike } from '../../catalog/domain/recommendation';
 import type {
   AdminAnimeListItem,
   AdminAnimeSaveInput,
@@ -20,23 +21,46 @@ import type {
 
 type Tx = MySqlTransaction<any, any>;
 
+async function executeOptionalTableCleanup(
+  executor: typeof db | Tx,
+  statement: ReturnType<typeof sql>,
+): Promise<void> {
+  try {
+    await executor.execute(statement);
+  } catch (error) {
+    const cause =
+      error && typeof error === 'object' && 'cause' in error
+        ? (error as { cause?: { code?: string; errno?: number } }).cause
+        : undefined;
+    const code = (error as { code?: string })?.code ?? cause?.code;
+    const errno = (error as { errno?: number })?.errno ?? cause?.errno;
+    if (code === 'ER_NO_SUCH_TABLE' || errno === 1146) return;
+    throw error;
+  }
+}
+
 /**
  * Hard-delete one anime and every dependent row that references it.
- * `user_list_items` is not in drizzle schema (lists repo uses raw SQL).
+ * `user_list_items`, `anime_view_days`, and `anime_view_dedup` are outside drizzle schema.
  * Order: dependents first, then `animes` (anime_tags has FK to animes without CASCADE).
  */
-async function deleteAnimeAndDependents(executor: typeof db | Tx, id: number): Promise<void> {
+export async function deleteAnimeAndDependents(
+  executor: typeof db | Tx,
+  id: number,
+): Promise<void> {
   await executor.delete(animeTags).where(eq(animeTags.animeId, id));
   await executor.delete(mediaSources).where(eq(mediaSources.animeId, id));
   await executor.delete(userWatchProgress).where(eq(userWatchProgress.animeId, id));
   await executor.delete(userFavorites).where(eq(userFavorites.animeId, id));
   await executor.delete(userEvents).where(eq(userEvents.animeId, id));
-  // user_list_items lives outside drizzle schema; keep the same transaction.
+  // user_list_items and view tables live outside drizzle schema; keep the same transaction.
   await executor.execute(sql`DELETE FROM user_list_items WHERE anime_id = ${id}`);
+  await executeOptionalTableCleanup(executor, sql`DELETE FROM anime_view_days WHERE anime_id = ${id}`);
+  await executeOptionalTableCleanup(executor, sql`DELETE FROM anime_view_dedup WHERE anime_id = ${id}`);
   await executor.delete(animes).where(eq(animes.id, id));
 }
 
-async function insertAnimeReturningId(
+export async function insertAnimeReturningId(
   executor: typeof db | Tx,
   values: typeof animes.$inferInsert,
 ): Promise<number> {
@@ -45,9 +69,11 @@ async function insertAnimeReturningId(
   const insertId = Number((header as { insertId?: number })?.insertId ?? 0);
   if (insertId > 0) return insertId;
 
-  // Fallback for drivers that omit insertId on the drizzle wrapper.
-  const [rows] = await pool.query('SELECT LAST_INSERT_ID() AS id');
-  const id = Number((rows as Array<{ id: number }>)[0]?.id ?? 0);
+  // Fallback for drivers that omit insertId on the drizzle wrapper: run on the same executor (`tx`).
+  const fallbackResult = await executor.execute(sql`SELECT LAST_INSERT_ID() AS id`);
+  const rows = Array.isArray(fallbackResult) ? fallbackResult[0] : fallbackResult;
+  const firstRow = Array.isArray(rows) ? rows[0] : undefined;
+  const id = Number((firstRow as { id?: number } | undefined)?.id ?? 0);
   if (!id) throw new Error('Failed to resolve insert id');
   return id;
 }
@@ -169,8 +195,10 @@ export class MariaDbAdminCatalogRepository implements AdminCatalogRepository {
     return withDbRetry(async () => {
       const limit = 30;
       const offset = (Math.max(1, page) - 1) * limit;
-      const where = q
-        ? or(like(animes.title, `%${q}%`), like(animes.titleJapanese, `%${q}%`))
+      const needle = q.trim().slice(0, 100);
+      const pattern = needle ? `%${escapeLike(needle)}%` : '';
+      const where = needle
+        ? or(like(animes.title, pattern), like(animes.titleJapanese, pattern))
         : undefined;
       const data = await db
         .select({

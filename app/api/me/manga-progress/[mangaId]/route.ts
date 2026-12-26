@@ -1,17 +1,21 @@
 import { NextRequest } from 'next/server';
+import {
+  assertTrustedOrigin,
+  parseJsonObject,
+  parsePositiveIntId,
+} from '@/lib/server/http/request-guards';
 import { AppError } from '@/lib/server/shared/errors';
 import { deleteMangaProgress, upsertMangaProgress } from '@/lib/server/manga-progress';
 import { meError, meJson } from '../../http';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_CHAPTER_NUMBER = 100_000;
+const MAX_PAGE_INDEX = 100_000;
+
 async function parseMangaId(params: Promise<{ mangaId: string }>): Promise<number> {
   const { mangaId } = await params;
-  const id = parseInt(mangaId, 10);
-  if (!Number.isFinite(id) || id <= 0) {
-    throw new AppError('RESULT_INVALID', '无效的漫画 ID', 400);
-  }
-  return id;
+  return parsePositiveIntId(mangaId, '无效的漫画 ID');
 }
 
 export async function PUT(
@@ -19,9 +23,30 @@ export async function PUT(
   context: { params: Promise<{ mangaId: string }> },
 ) {
   try {
+    assertTrustedOrigin(req);
     const mangaId = await parseMangaId(context.params);
-    const body = (await req.json()) as { chapterNumber?: unknown; pageIndex?: unknown };
-    const row = await upsertMangaProgress(mangaId, body);
+    const body = await parseJsonObject(req);
+
+    if (typeof body.chapterNumber !== 'number' || !Number.isFinite(body.chapterNumber)) {
+      throw new AppError('RESULT_INVALID', '无效的章节', 400);
+    }
+    const chapterNumber = Math.floor(body.chapterNumber);
+    if (chapterNumber < 1 || chapterNumber > MAX_CHAPTER_NUMBER) {
+      throw new AppError('RESULT_INVALID', '无效的章节', 400);
+    }
+
+    let pageIndex = 0;
+    if (body.pageIndex !== undefined && body.pageIndex !== null) {
+      if (typeof body.pageIndex !== 'number' || !Number.isFinite(body.pageIndex)) {
+        throw new AppError('RESULT_INVALID', '无效的页码', 400);
+      }
+      pageIndex = Math.floor(body.pageIndex);
+      if (pageIndex < 0 || pageIndex > MAX_PAGE_INDEX) {
+        throw new AppError('RESULT_INVALID', '无效的页码', 400);
+      }
+    }
+
+    const row = await upsertMangaProgress(mangaId, { chapterNumber, pageIndex });
     return meJson({ data: row });
   } catch (error) {
     return meError(error);
@@ -29,10 +54,11 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ mangaId: string }> },
 ) {
   try {
+    assertTrustedOrigin(req);
     const mangaId = await parseMangaId(context.params);
     await deleteMangaProgress(mangaId);
     return meJson({ ok: true });

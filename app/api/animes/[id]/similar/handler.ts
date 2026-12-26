@@ -3,6 +3,10 @@ import type {
   AnimeSimilarItem,
   PublicAnimeService,
 } from '@/lib/public-api-types';
+import {
+  isSensitiveInternalError,
+  publicApiErrorResponse,
+} from '@/lib/server/http/api-errors';
 
 export type GetSimilarAnimesDependency = (
   id: number,
@@ -34,10 +38,11 @@ export function createSimilarAnimesHandler(
       const rows = await getSimilarAnimes(id);
       return NextResponse.json(rows);
     } catch (e) {
-      return NextResponse.json(
-        { error: e instanceof Error ? e.message : 'Failed' },
-        { status: 500 },
-      );
+      return publicApiErrorResponse(e, {
+        scope: '[api/animes/similar]',
+        fallback: 'Failed',
+        log: isSensitiveInternalError(e),
+      });
     }
   };
 }

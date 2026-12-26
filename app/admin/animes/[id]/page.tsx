@@ -8,6 +8,7 @@ import { AutoGrowTextarea } from '@/components/admin/auto-grow-textarea';
 import { HistoryBackLink } from '@/components/history-back-link';
 import { IconArrowLeft, IconExternalLink, IconFilm, IconTag } from '@/components/icons';
 import { actionSaveAnime } from '../../actions';
+import { requireAdminOrNotFound } from '../../auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +17,7 @@ export default async function AdminAnimeEditPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  await requireAdminOrNotFound();
   const { id: idStr } = await params;
   const isNew = idStr === 'new';
   if (!isNew && !/^\d+$/.test(idStr)) notFound();

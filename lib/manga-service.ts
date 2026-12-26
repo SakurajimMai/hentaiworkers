@@ -1,10 +1,14 @@
 /**
  * Local manga catalog (MySQL). Ingest via POST /api/manga/publish with admin key.
  */
-import { and, desc, eq, gt, like, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, like, or, sql } from 'drizzle-orm';
+import { date, int, mysqlTable } from 'drizzle-orm/mysql-core';
 import { mangaTagSql } from '@/lib/server/manga-tag-query';
 import { catalogPageForPrecedingCount } from '@/lib/catalog-page';
-import { db } from '@/lib/db';
+import { db, withDbRetry } from '@/lib/db';
+import { escapeLike } from '@/lib/server/catalog/domain/recommendation';
+import { AppError } from '@/lib/server/shared/errors';
+import { createPublicReadCache } from '@/lib/server/shared/stale-read-cache';
 import {
   cleanMangaDisplayTitle,
   normalizeMangaTagQuery,
@@ -254,6 +258,12 @@ export function getMangaReaderData(
   return loadMangaReaderData(identifier, chapterNumber);
 }
 
+const mangaViewDays = mysqlTable('manga_view_days', {
+  mangaId: int('manga_id').notNull(),
+  day: date('day', { mode: 'string' }).notNull(),
+  viewCount: int('view_count').notNull(),
+});
+
 export async function listMangas(params?: {
   page?: number;
   limit?: number;
@@ -263,15 +273,16 @@ export async function listMangas(params?: {
 }): Promise<MangaListResult> {
   const page = Math.max(1, params?.page ?? 1);
   const limit = Math.min(100, Math.max(1, params?.limit ?? 24));
-  const q = params?.q?.trim();
+  const q = params?.q?.trim().slice(0, 100);
   const tag = normalizeMangaTagQuery(params?.tag);
   const rank = params?.rank;
 
   const conditions = [eq(mangas.isPublished, 1)];
   if (q) {
+    const pattern = `%${escapeLike(q)}%`;
     const textMatch = [
-      like(mangas.title, `%${q}%`),
-      like(mangas.author, `%${q}%`),
+      like(mangas.title, pattern),
+      like(mangas.author, pattern),
       mangaTagSql(q),
     ].filter((item): item is NonNullable<typeof item> => Boolean(item));
     conditions.push(or(...textMatch)!);
@@ -288,27 +299,43 @@ export async function listMangas(params?: {
     .where(where);
   const total = Number(countRow?.count ?? 0);
 
-  let orderBy = [desc(mangas.updatedAt), desc(mangas.id)];
   if (rank) {
     await ensureMangaViewsReady();
     const since = mangaRankSince(rank);
-    const score = since
-      ? sql<number>`COALESCE((
-          SELECT SUM(view_count) FROM manga_view_days
-          WHERE manga_id = ${mangas.id} AND day >= ${since}
-        ), 0)`
-      : sql<number>`COALESCE((
-          SELECT SUM(view_count) FROM manga_view_days
-          WHERE manga_id = ${mangas.id}
-        ), 0)`;
-    orderBy = [desc(score), desc(mangas.updatedAt), desc(mangas.id)];
+    const rankScores = db
+      .select({
+        mangaId: mangaViewDays.mangaId,
+        score: sql<number>`COALESCE(SUM(${mangaViewDays.viewCount}), 0)`.as('score'),
+      })
+      .from(mangaViewDays)
+      .where(since ? gte(mangaViewDays.day, since) : undefined)
+      .groupBy(mangaViewDays.mangaId)
+      .as('manga_rank_scores');
+
+    const score = sql<number>`COALESCE(\`manga_rank_scores\`.\`score\`, 0)`;
+    const rankedRows = await db
+      .select({ manga: mangas })
+      .from(mangas)
+      .leftJoin(rankScores, eq(mangas.id, rankScores.mangaId))
+      .where(where)
+      .orderBy(desc(score), desc(mangas.updatedAt), desc(mangas.id))
+      .limit(limit)
+      .offset((page - 1) * limit);
+
+    return {
+      data: rankedRows.map((row) => mapManga(row.manga)),
+      page,
+      limit,
+      total,
+      totalPages: total ? Math.ceil(total / limit) : 0,
+    };
   }
 
   const rows = await db
     .select()
     .from(mangas)
     .where(where)
-    .orderBy(...orderBy)
+    .orderBy(desc(mangas.updatedAt), desc(mangas.id))
     .limit(limit)
     .offset((page - 1) * limit);
 
@@ -359,10 +386,17 @@ export async function findMangaCatalogPage(
   return catalogPageForPrecedingCount(Number(countRow?.count ?? 0), size);
 }
 
-/** Top used tags across published mangas, most-used first. */
-export async function listTopMangaTags(limit = 24): Promise<string[]> {
+const topMangaTagsCache = createPublicReadCache<readonly string[]>(1, (error) => {
+  console.error('[manga-service] top manga tags background refresh failed', error);
+});
+
+async function loadRankedTopMangaTags(): Promise<readonly string[]> {
   const rows = await db
-    .select({ tags: mangas.tags, sourceChatId: mangas.sourceChatId, sourceChatTitle: mangas.sourceChatTitle })
+    .select({
+      tags: mangas.tags,
+      sourceChatId: mangas.sourceChatId,
+      sourceChatTitle: mangas.sourceChatTitle,
+    })
     .from(mangas)
     .where(eq(mangas.isPublished, 1));
   const counts = new Map<string, number>();
@@ -373,8 +407,17 @@ export async function listTopMangaTags(limit = 24): Promise<string[]> {
   }
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hans-CN'))
-    .slice(0, Math.max(1, limit))
     .map(([tag]) => tag);
+}
+
+export function clearTopMangaTagsCache(): void {
+  topMangaTagsCache.clear();
+}
+
+/** Top used tags across published mangas, most-used first. */
+export async function listTopMangaTags(limit = 24): Promise<string[]> {
+  const ranked = await topMangaTagsCache.get('top-manga-tags', loadRankedTopMangaTags);
+  return ranked.slice(0, Math.max(1, limit));
 }
 
 export async function listPublishedMangaSitemapData(): Promise<
@@ -425,11 +468,52 @@ export type PublishMangaResult =
   | { status: 'ok'; mangaId: number; chapterId: number; slug: string; number: number; pageCount: number }
   | { status: 'duplicate'; sourceKey: string; mangaId?: number; chapterId?: number; slug?: string };
 
-async function uniqueSlug(base: string): Promise<string> {
+type MangaExecutor = Pick<typeof db, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
+
+const MAX_MANGA_PUBLISH_PAGES = 500;
+const MAX_MANGA_URL_LENGTH = 1000;
+const PAGE_INSERT_CHUNK_SIZE = 100;
+
+export function isHttpMangaMediaUrl(value: string): boolean {
+  if (!/^https?:\/\//i.test(value) || value.length > MAX_MANGA_URL_LENGTH) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function resolveInsertId(
+  executor: MangaExecutor,
+  insertResult: unknown,
+): Promise<number> {
+  const header = Array.isArray(insertResult) ? insertResult[0] : insertResult;
+  const insertId = Number((header as { insertId?: number } | undefined)?.insertId ?? 0);
+  if (insertId > 0) return insertId;
+
+  const fallbackResult = await executor.execute(sql`SELECT LAST_INSERT_ID() AS id`);
+  const rows = Array.isArray(fallbackResult) ? fallbackResult[0] : fallbackResult;
+  const firstRow = Array.isArray(rows) ? rows[0] : undefined;
+  const id = Number((firstRow as { id?: number } | undefined)?.id ?? 0);
+  if (!id) throw new Error('Failed to resolve insert id');
+  return id;
+}
+
+async function insertChapterPagesChunked(
+  executor: MangaExecutor,
+  rows: ReadonlyArray<{ chapterId: number; index: number; imageUrl: string }>,
+): Promise<void> {
+  for (let offset = 0; offset < rows.length; offset += PAGE_INSERT_CHUNK_SIZE) {
+    await executor.insert(mangaPages).values(rows.slice(offset, offset + PAGE_INSERT_CHUNK_SIZE));
+  }
+}
+
+async function uniqueSlug(executor: MangaExecutor, base: string): Promise<string> {
   let candidate = base;
   let n = 2;
   for (;;) {
-    const [existing] = await db
+    const [existing] = await executor
       .select({ id: mangas.id })
       .from(mangas)
       .where(eq(mangas.slug, candidate))
@@ -441,6 +525,7 @@ async function uniqueSlug(base: string): Promise<string> {
 }
 
 async function refreshMangaAggregates(
+  executor: MangaExecutor,
   mangaId: number,
   extras: {
     title?: string | null;
@@ -452,19 +537,19 @@ async function refreshMangaAggregates(
     sourceChatTitle?: string | null;
   } = {},
 ): Promise<void> {
-  const [mangaRow] = await db.select().from(mangas).where(eq(mangas.id, mangaId)).limit(1);
+  const [mangaRow] = await executor.select().from(mangas).where(eq(mangas.id, mangaId)).limit(1);
   if (!mangaRow) return;
-  const [chapterCountRow] = await db
+  const [chapterCountRow] = await executor
     .select({ count: sql<number>`count(*)` })
     .from(mangaChapters)
     .where(eq(mangaChapters.mangaId, mangaId));
-  const [pageCountRow] = await db
+  const [pageCountRow] = await executor
     .select({ count: sql<number>`count(*)` })
     .from(mangaPages)
     .innerJoin(mangaChapters, eq(mangaPages.chapterId, mangaChapters.id))
     .where(eq(mangaChapters.mangaId, mangaId));
   const nextTitle = extras.title?.trim();
-  await db
+  await executor
     .update(mangas)
     .set({
       title: nextTitle || mangaRow.title,
@@ -481,7 +566,7 @@ async function refreshMangaAggregates(
     .where(eq(mangas.id, mangaId));
   const nextChapterTitle = extras.chapterTitle?.trim();
   if (nextChapterTitle && extras.chapterId) {
-    await db
+    await executor
       .update(mangaChapters)
       .set({ title: nextChapterTitle, updatedAt: new Date() })
       .where(eq(mangaChapters.id, extras.chapterId));
@@ -489,6 +574,7 @@ async function refreshMangaAggregates(
 }
 
 async function appendMangaChapterPages(
+  executor: MangaExecutor,
   chapter: typeof mangaChapters.$inferSelect,
   input: {
     title?: string | null;
@@ -501,14 +587,19 @@ async function appendMangaChapterPages(
     sourceKey: string;
   },
 ): Promise<PublishMangaResult> {
-  const existingPages = await db
+  const [mangaRow] = await executor
+    .select()
+    .from(mangas)
+    .where(eq(mangas.id, chapter.mangaId))
+    .limit(1)
+    .for('update');
+  const existingPages = await executor
     .select()
     .from(mangaPages)
     .where(eq(mangaPages.chapterId, chapter.id))
     .orderBy(mangaPages.index);
   const seen = new Set(existingPages.map((page) => page.imageUrl));
   const toAdd = input.imageUrls.filter((url) => url && !seen.has(url));
-  const [mangaRow] = await db.select().from(mangas).where(eq(mangas.id, chapter.mangaId)).limit(1);
 
   // 同源再采：图片可能被重新传到图床变成新 URL。页数没有增加时一律视为重复，
   // 既不追加页面，也不刷新 updatedAt。
@@ -522,11 +613,16 @@ async function appendMangaChapterPages(
     };
   }
 
+  if (existingPages.length + toAdd.length > MAX_MANGA_PUBLISH_PAGES) {
+    throw new AppError('RESULT_INVALID', `单章页数不能超过 ${MAX_MANGA_PUBLISH_PAGES}`, 400);
+  }
+
   const nextIndex =
     existingPages.length === 0
       ? 0
       : Math.max(...existingPages.map((page) => Number(page.index) || 0)) + 1;
-  await db.insert(mangaPages).values(
+  await insertChapterPagesChunked(
+    executor,
     toAdd.map((url, offset) => ({
       chapterId: chapter.id,
       index: nextIndex + offset,
@@ -534,14 +630,14 @@ async function appendMangaChapterPages(
     })),
   );
   const pageCount = existingPages.length + toAdd.length;
-  await db
+  await executor
     .update(mangaChapters)
     .set({
       pageCount,
       updatedAt: new Date(),
     })
     .where(eq(mangaChapters.id, chapter.id));
-  await refreshMangaAggregates(chapter.mangaId, {
+  await refreshMangaAggregates(executor, chapter.mangaId, {
     title: input.title,
     chapterTitle: input.chapterTitle,
     chapterId: chapter.id,
@@ -560,69 +656,110 @@ async function appendMangaChapterPages(
   };
 }
 
-export async function publishMangaChapter(
+export async function publishMangaChapterInTransaction(
+  tx: MangaExecutor,
   input: PublishMangaInput,
 ): Promise<PublishMangaResult> {
-  const title = cleanMangaDisplayTitle(input.title) || input.title.trim();
-  const author = input.author?.trim() || null;
+  const title = (cleanMangaDisplayTitle(input.title) || input.title.trim()).slice(0, 500);
+  const author = input.author?.trim() ? input.author.trim().slice(0, 255) : null;
   const tags = normalizeMangaTags(input.tags, input);
   const imageUrls = input.imageUrls.map((u) => u.trim()).filter(Boolean);
   const sourceKey = input.sourceKey.trim();
+  const sourceChatId = input.sourceChatId?.trim() ? input.sourceChatId.trim().slice(0, 64) : null;
+  const sourceChatTitle = input.sourceChatTitle?.trim()
+    ? input.sourceChatTitle.trim().slice(0, 255)
+    : null;
+  const coverUrl = input.coverUrl?.trim() || null;
+  const description = input.description?.trim() ? input.description.trim().slice(0, 20_000) : null;
+  const rawChapterTitle = cleanMangaDisplayTitle(input.chapterTitle) || input.chapterTitle?.trim() || '';
+
   if (!title || !sourceKey || imageUrls.length === 0) {
-    throw new Error('title, sourceKey and imageUrls are required');
+    throw new AppError('RESULT_INVALID', 'title, sourceKey and imageUrls are required', 400);
+  }
+  if (sourceKey.length > 255) {
+    throw new AppError('RESULT_INVALID', 'sourceKey exceeds 255 characters', 400);
+  }
+  if (imageUrls.length > MAX_MANGA_PUBLISH_PAGES) {
+    throw new AppError(
+      'RESULT_INVALID',
+      `imageUrls cannot exceed ${MAX_MANGA_PUBLISH_PAGES} pages`,
+      400,
+    );
+  }
+  if (imageUrls.some((url) => !isHttpMangaMediaUrl(url))) {
+    throw new AppError(
+      'RESULT_INVALID',
+      `Every imageUrl must be an HTTP(S) URL up to ${MAX_MANGA_URL_LENGTH} characters`,
+      400,
+    );
+  }
+  if (coverUrl && !isHttpMangaMediaUrl(coverUrl)) {
+    throw new AppError(
+      'RESULT_INVALID',
+      `coverUrl must be an HTTP(S) URL up to ${MAX_MANGA_URL_LENGTH} characters`,
+      400,
+    );
   }
 
-  const [dup] = await db
+  const [dup] = await tx
     .select()
     .from(mangaChapters)
     .where(eq(mangaChapters.sourceKey, sourceKey))
-    .limit(1);
+    .limit(1)
+    .for('update');
   if (dup) {
-    return appendMangaChapterPages(dup, {
+    return appendMangaChapterPages(tx, dup, {
       title,
-      chapterTitle: cleanMangaDisplayTitle(input.chapterTitle) || input.chapterTitle?.trim() || title,
+      chapterTitle: (rawChapterTitle || title).slice(0, 500),
       author,
       tags,
       imageUrls,
-      coverUrl: input.coverUrl ?? null,
-      sourceChatTitle: input.sourceChatTitle ?? null,
+      coverUrl,
+      sourceChatTitle,
       sourceKey,
     });
   }
 
-  // Find or create manga by title + optional source chat
+  // Find or create manga by title + optional source chat, locking the parent row FOR UPDATE
+  // so concurrent chapter publishes serialize chapter numbering cleanly.
   let mangaRow: typeof mangas.$inferSelect | undefined;
   {
     const conditions = [eq(mangas.title, title)];
-    if (input.sourceChatId) {
-      conditions.push(eq(mangas.sourceChatId, input.sourceChatId));
+    if (sourceChatId) {
+      conditions.push(eq(mangas.sourceChatId, sourceChatId));
     }
-    const [found] = await db
+    const [found] = await tx
       .select()
       .from(mangas)
       .where(and(...conditions))
-      .limit(1);
+      .limit(1)
+      .for('update');
     mangaRow = found;
   }
 
   if (!mangaRow) {
-    const slug = await uniqueSlug(slugify(title));
-    const cover = input.coverUrl || imageUrls[0] || null;
-    const insertResult = await db.insert(mangas).values({
+    const slug = await uniqueSlug(tx, slugify(title));
+    const cover = coverUrl || imageUrls[0] || null;
+    const insertResult = await tx.insert(mangas).values({
       slug,
       title,
       author,
       tags: tags.length ? JSON.stringify(tags) : null,
-      description: input.description ?? null,
+      description,
       coverUrl: cover,
-      sourceChatId: input.sourceChatId ?? null,
-      sourceChatTitle: input.sourceChatTitle ?? null,
+      sourceChatId,
+      sourceChatTitle,
       chapterCount: 0,
       pageCount: 0,
       isPublished: 1,
     });
-    const insertId = Number((insertResult[0] as { insertId?: number }).insertId ?? 0);
-    const [created] = await db.select().from(mangas).where(eq(mangas.id, insertId)).limit(1);
+    const insertId = await resolveInsertId(tx, insertResult);
+    const [created] = await tx
+      .select()
+      .from(mangas)
+      .where(eq(mangas.id, insertId))
+      .limit(1)
+      .for('update');
     mangaRow = created;
   }
 
@@ -630,57 +767,37 @@ export async function publishMangaChapter(
     throw new Error('Failed to create manga');
   }
 
-  const [maxRow] = await db
+  const [maxRow] = await tx
     .select({ max: sql<number>`coalesce(max(${mangaChapters.number}), 0)` })
     .from(mangaChapters)
     .where(eq(mangaChapters.mangaId, mangaRow.id));
   const number = Number(maxRow?.max ?? 0) + 1;
 
-  const chapterInsert = await db.insert(mangaChapters).values({
+  const chapterInsert = await tx.insert(mangaChapters).values({
     mangaId: mangaRow.id,
     number,
-    title: cleanMangaDisplayTitle(input.chapterTitle) || input.chapterTitle?.trim() || `第 ${number} 话`,
+    title: (rawChapterTitle || `第 ${number} 话`).slice(0, 500),
     sourceKey,
     pageCount: imageUrls.length,
     isPublished: 1,
   });
-  const chapterId = Number((chapterInsert[0] as { insertId?: number }).insertId ?? 0);
+  const chapterId = await resolveInsertId(tx, chapterInsert);
 
-  if (imageUrls.length) {
-    await db.insert(mangaPages).values(
-      imageUrls.map((url, index) => ({
-        chapterId,
-        index,
-        imageUrl: url,
-      })),
-    );
-  }
+  await insertChapterPagesChunked(
+    tx,
+    imageUrls.map((url, index) => ({
+      chapterId,
+      index,
+      imageUrl: url,
+    })),
+  );
 
-  // Refresh aggregates
-  const [chapterCountRow] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(mangaChapters)
-    .where(eq(mangaChapters.mangaId, mangaRow.id));
-  const [pageCountRow] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(mangaPages)
-    .innerJoin(mangaChapters, eq(mangaPages.chapterId, mangaChapters.id))
-    .where(eq(mangaChapters.mangaId, mangaRow.id));
-
-  await db
-    .update(mangas)
-    .set({
-      chapterCount: Number(chapterCountRow?.count ?? 0),
-      pageCount: Number(pageCountRow?.count ?? 0),
-      author: mangaRow.author || author,
-      tags: JSON.stringify(normalizeMangaTags([
-        ...parseMangaTags(mangaRow.tags, mangaRow),
-        ...tags,
-      ], mangaRow)),
-      coverUrl: mangaRow.coverUrl || input.coverUrl || imageUrls[0] || null,
-      sourceChatTitle: input.sourceChatTitle ?? mangaRow.sourceChatTitle,
-    })
-    .where(eq(mangas.id, mangaRow.id));
+  await refreshMangaAggregates(tx, mangaRow.id, {
+    author,
+    tags,
+    coverUrl: coverUrl || imageUrls[0] || null,
+    sourceChatTitle,
+  });
 
   return {
     status: 'ok',
@@ -690,4 +807,16 @@ export async function publishMangaChapter(
     number,
     pageCount: imageUrls.length,
   };
+}
+
+export async function publishMangaChapter(
+  input: PublishMangaInput,
+): Promise<PublishMangaResult> {
+  const result = await withDbRetry(() =>
+    db.transaction((tx) => publishMangaChapterInTransaction(tx, input)),
+  );
+  if (result.status === 'ok') {
+    clearTopMangaTagsCache();
+  }
+  return result;
 }

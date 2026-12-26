@@ -1,5 +1,5 @@
 import type { PendingRegistration, PendingRegistrationRepository } from '../ports/pending-registration-repository';
-import { randomBytes, randomInt } from 'node:crypto';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { resolveSiteUrl } from '@/lib/site-url';
 import type { SecretCipher } from '../../shared/secret-cipher';
 import { sha256Bytes } from '../../shared/hashing';
@@ -39,10 +39,16 @@ import {
 } from './adsterra';
 import { assertSmtpConfigured, sendSmtpMail, sendSmtpTest } from './mailer';
 import { assertTurnstileOk } from './turnstile';
-import { isValidEmail, normalizeEmail, type IdentityService } from '../../identity/application/identity-service';
+import {
+  isValidEmail,
+  MAX_PASSWORD_LENGTH,
+  normalizeEmail,
+  type IdentityService,
+} from '../../identity/application/identity-service';
 import {
   authRateLimitSubject,
   getAuthRateLimiter,
+  type AuthRateLimitAction,
   type AuthRateLimiter,
 } from '../../identity/application/auth-rate-limit';
 import type { UserRecord } from '../../identity/ports/user-repository';
@@ -150,7 +156,7 @@ export class SystemSettingsService {
   ) {}
 
   private assertNotRateLimited(
-    action: 'login' | 'register' | 'password_reset' | 'verify_email' | 'resend_verification',
+    action: AuthRateLimitAction,
     remoteIp: string | null | undefined,
     emailOrUsername: string | null | undefined,
   ): void {
@@ -470,7 +476,23 @@ export class SystemSettingsService {
    * Validate the shared publish key from tg-manga (or any ingest client).
    * Key is stored encrypted in system_settings via admin UI — not env.
    */
-  async assertMangaPublishKey(provided: string | null | undefined): Promise<void> {
+  async assertMangaPublishKey(
+    provided: string | null | undefined,
+    remoteIp?: string | null,
+  ): Promise<void> {
+    const limiter = this.options?.rateLimiter ?? getAuthRateLimiter();
+    const subject = authRateLimitSubject(remoteIp, 'publish');
+    const precheck = limiter.isRateLimited('manga_publish', subject);
+    if (!precheck.allowed) {
+      throw new AppError(
+        'SOURCE_RATE_LIMITED',
+        `操作过于频繁，请 ${precheck.retryAfterSeconds} 秒后重试`,
+        429,
+        true,
+        { field: 'rate_limit', retryAfterSeconds: precheck.retryAfterSeconds },
+      );
+    }
+
     const settings = await this.getSettings();
     if (!settings.manga.enabled) {
       throw new AppError('RESULT_INVALID', '漫画发布已关闭', 403);
@@ -484,7 +506,20 @@ export class SystemSettingsService {
     }
     const expected = decryptMangaPublishSecret(this.cipher, settings.manga.publishSecret);
     const got = (provided || '').trim();
-    if (!got || got !== expected) {
+    const gotDigest = sha256Bytes(got);
+    const expectedDigest = sha256Bytes(expected);
+    const matches = timingSafeEqual(gotDigest, expectedDigest) && got.length > 0;
+    if (!matches) {
+      const failure = limiter.consume('manga_publish', subject);
+      if (!failure.allowed) {
+        throw new AppError(
+          'SOURCE_RATE_LIMITED',
+          `操作过于频繁，请 ${failure.retryAfterSeconds} 秒后重试`,
+          429,
+          true,
+          { field: 'rate_limit', retryAfterSeconds: failure.retryAfterSeconds },
+        );
+      }
       throw new AppError('AUTH_REQUIRED', '漫画发布密钥无效', 401);
     }
   }
@@ -590,9 +625,17 @@ export class SystemSettingsService {
     remoteIp?: string | null;
     skipTurnstile?: boolean;
   }): Promise<UserRecord | null> {
-    this.assertNotRateLimited('login', input.remoteIp, input.emailOrUsername);
+    const ip = input.remoteIp?.trim() || null;
+    const account = input.emailOrUsername.trim().toLowerCase();
+    if (ip) {
+      this.assertNotRateLimited('login', ip, null);
+    }
+    this.assertNotRateLimited('login', null, account || null);
     if (!input.skipTurnstile) {
-      await this.assertTurnstileIfRequired('login', input.turnstileToken, input.remoteIp);
+      await this.assertTurnstileIfRequired('login', input.turnstileToken, ip);
+    }
+    if (input.password.length > MAX_PASSWORD_LENGTH) {
+      return null;
     }
     return this.identity.loginPublic(input.emailOrUsername, input.password);
   }
@@ -679,7 +722,11 @@ export class SystemSettingsService {
       throw new AppError('RESULT_INVALID', '请输入邮箱', 400, false, { field: 'email' });
     }
 
-    this.assertNotRateLimited('password_reset', remoteIp, normalized);
+    const ip = remoteIp?.trim() || null;
+    if (ip) {
+      this.assertNotRateLimited('password_reset', ip, null);
+    }
+    this.assertNotRateLimited('password_reset', null, normalized);
 
     const resets = this.options?.passwordResets;
     if (!resets) {
@@ -736,6 +783,11 @@ export class SystemSettingsService {
     }
     if (nextPassword.length < 8) {
       throw new AppError('RESULT_INVALID', '密码至少 8 位', 400, false, { field: 'password' });
+    }
+    if (nextPassword.length > MAX_PASSWORD_LENGTH) {
+      throw new AppError('RESULT_INVALID', `密码长度不能超过 ${MAX_PASSWORD_LENGTH} 位`, 400, false, {
+        field: 'password',
+      });
     }
     const token = rawToken.trim();
     if (!token) {

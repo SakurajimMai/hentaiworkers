@@ -5,6 +5,12 @@ import type {
   HealthOk,
   HealthResultRow,
 } from '@/lib/public-api-types';
+import {
+  isSensitiveInternalError,
+  logPublicApiError,
+  NO_STORE_HEADERS,
+  sanitizePublicErrorMessage,
+} from '@/lib/server/http/api-errors';
 
 export type HealthQueryDependency = () => Promise<HealthResultRow[]>;
 export type HealthFeatureSource = () => HealthFeatures;
@@ -41,9 +47,12 @@ export function createHealthHandler(
       };
       return NextResponse.json(response);
     } catch (e) {
-      const message = e instanceof Error ? e.message : 'unknown';
+      if (isSensitiveInternalError(e)) {
+        logPublicApiError('[api/health]', e);
+      }
+      const message = sanitizePublicErrorMessage(e, 'unknown');
       const response: HealthError = { ok: false, error: message };
-      return NextResponse.json(response, { status: 500 });
+      return NextResponse.json(response, { status: 500, headers: NO_STORE_HEADERS });
     }
   };
 }

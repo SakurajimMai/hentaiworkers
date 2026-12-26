@@ -29,14 +29,20 @@ export async function verifyTurnstileToken(input: {
   if (input.remoteIp) body.set('remoteip', input.remoteIp);
 
   const fetchFn = input.fetchImpl ?? fetch;
-  const res = await fetchFn('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-  });
+  let res: Response;
+  try {
+    res = await fetchFn('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    throw new AppError('RESULT_INVALID', 'Turnstile 校验服务不可用', 502, true);
+  }
 
   if (!res.ok) {
-    throw new AppError('RESULT_INVALID', 'Turnstile 校验服务不可用', 502);
+    throw new AppError('RESULT_INVALID', 'Turnstile 校验服务不可用', 502, true);
   }
 
   const data = (await res.json()) as {

@@ -1,10 +1,11 @@
 import { ValidatedForm } from '@/components/validated-form';
 import { ConfirmSubmitButton } from '@/components/confirm-submit-button';
 import { desc, like, or, sql } from 'drizzle-orm';
-import { requireAdmin } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { users } from '@/lib/schema';
+import { escapeLike } from '@/lib/server/catalog/domain/recommendation';
 import { actionSaveUser, actionDeleteUser } from '../actions';
+import { requireAdminOrNotFound } from '../auth';
 import { AdminPagination } from '@/components/admin/admin-pagination';
 
 export const dynamic = 'force-dynamic';
@@ -16,13 +17,14 @@ export default async function AdminUsersPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requireAdmin();
+  await requireAdminOrNotFound();
   const sp = await searchParams;
-  const q = typeof sp.q === 'string' ? sp.q.trim() : '';
+  const q = typeof sp.q === 'string' ? sp.q.trim().slice(0, 100) : '';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
   const offset = (page - 1) * PAGE_SIZE;
+  const pattern = q ? `%${escapeLike(q)}%` : '';
   const where = q
-    ? or(like(users.username, `%${q}%`), like(users.displayName, `%${q}%`))
+    ? or(like(users.username, pattern), like(users.displayName, pattern))
     : undefined;
 
   const rows = await db

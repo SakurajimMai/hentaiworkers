@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { PublicAnimeService, TagSummary } from '@/lib/public-api-types';
+import {
+  isSensitiveInternalError,
+  publicApiErrorResponse,
+} from '@/lib/server/http/api-errors';
 import { PUBLIC_READ_CACHE_CONTROL } from '@/lib/server/shared/stale-read-cache';
 
 export const DEFAULT_TAG_LIMIT = 100;
@@ -35,10 +39,11 @@ export function createTagsHandler(listTags: ListTagsDependency) {
         headers: { 'Cache-Control': PUBLIC_READ_CACHE_CONTROL },
       });
     } catch (e) {
-      return NextResponse.json(
-        { error: e instanceof Error ? e.message : 'Failed' },
-        { status: 500 },
-      );
+      return publicApiErrorResponse(e, {
+        scope: '[api/tags]',
+        fallback: 'Failed',
+        log: isSensitiveInternalError(e),
+      });
     }
   };
 }

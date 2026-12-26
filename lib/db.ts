@@ -58,6 +58,7 @@ function createPool(): mysql.Pool {
     database: database.database,
     waitForConnections: true,
     connectionLimit: database.pool.connectionLimit,
+    queueLimit: 64,
     maxIdle: database.pool.maxIdle,
     idleTimeout: database.pool.idleTimeoutMs,
     enableKeepAlive: true,
@@ -118,6 +119,49 @@ export function resetDbForTests(): void {
   globalForDb.databaseConfig = undefined;
 }
 
+const TRANSIENT_DB_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'PROTOCOL_CONNECTION_LOST',
+  'PROTOCOL_ENQUEUE_AFTER_FATAL_ERROR',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ER_LOCK_DEADLOCK',
+  'ER_LOCK_WAIT_TIMEOUT',
+  'ER_CON_COUNT_ERROR',
+]);
+
+const TRANSIENT_DB_MESSAGE_RE =
+  /\b(?:ECONNRESET|ETIMEDOUT|ECONNREFUSED|EPIPE|PROTOCOL_CONNECTION_LOST|Connection lost|Deadlock found when trying to get lock|Lock wait timeout exceeded)\b/i;
+
+export function isTransientDbError(error: unknown): boolean {
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 4 && cursor != null; depth += 1) {
+    if (typeof cursor === 'object') {
+      const code = (cursor as { code?: unknown }).code;
+      if (typeof code === 'string' && TRANSIENT_DB_ERROR_CODES.has(code)) {
+        return true;
+      }
+    }
+    const msg =
+      cursor instanceof Error
+        ? cursor.message
+        : typeof (cursor as { message?: unknown })?.message === 'string'
+          ? String((cursor as { message: string }).message)
+          : '';
+    if (msg && TRANSIENT_DB_MESSAGE_RE.test(msg)) {
+      return true;
+    }
+    cursor =
+      typeof cursor === 'object' && cursor !== null && 'cause' in cursor
+        ? (cursor as { cause?: unknown }).cause
+        : null;
+  }
+  return false;
+}
+
 /** Retry transient MySQL/network failures. */
 export async function withDbRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
   let last: unknown;
@@ -126,26 +170,7 @@ export async function withDbRetry<T>(fn: () => Promise<T>, retries = 2): Promise
       return await fn();
     } catch (e) {
       last = e;
-      const msg = e instanceof Error ? e.message : String(e);
-      const causeCode =
-        e && typeof e === 'object' && 'cause' in e
-          ? String((e as { cause?: { code?: string } }).cause?.code || '')
-          : '';
-      const code =
-        e && typeof e === 'object' && 'code' in e
-          ? String((e as { code?: string }).code || '')
-          : '';
-      const transient =
-        [causeCode, code].some((c) =>
-          ['ECONNRESET', 'PROTOCOL_CONNECTION_LOST', 'ETIMEDOUT', 'ECONNREFUSED', 'ER_LOCK_DEADLOCK'].includes(
-            c,
-          ),
-        )
-        || msg.includes('ECONNRESET')
-        || msg.includes('Connection lost')
-        || msg.includes('Failed query');
-
-      if (!transient || i === retries) throw e;
+      if (!isTransientDbError(e) || i === retries) throw e;
       await new Promise((r) => setTimeout(r, 250 * (i + 1)));
     }
   }

@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { AppError } from '@/lib/server/shared/errors';
+import { logPublicApiError, NO_STORE_HEADERS } from '@/lib/server/http/api-errors';
+import {
+  assertTrustedOrigin,
+  isBrowserRequest,
+  parseJsonObject,
+  resolveClientIp,
+} from '@/lib/server/http/request-guards';
 import { getSystemSettingsService } from '@/lib/server/system';
 
 export const dynamic = 'force-dynamic';
@@ -20,39 +27,61 @@ function publicUser(user: {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as {
-      emailOrUsername?: string;
-      email?: string;
-      password?: string;
-    };
-    const emailOrUsername = String(body.emailOrUsername || body.email || '').trim();
-    const password = String(body.password || '');
-    if (!emailOrUsername || !password) {
-      return NextResponse.json({ error: '请输入账号和密码' }, { status: 400 });
+    assertTrustedOrigin(req);
+    const body = await parseJsonObject(req, '无效的登录请求');
+
+    const rawIdentity = body.emailOrUsername ?? body.email;
+    if (
+      (rawIdentity !== undefined && typeof rawIdentity !== 'string')
+      || (body.password !== undefined && typeof body.password !== 'string')
+      || (body.turnstileToken !== undefined
+        && body.turnstileToken !== null
+        && typeof body.turnstileToken !== 'string')
+    ) {
+      throw new AppError('RESULT_INVALID', '无效的登录参数', 400);
     }
-    const ip =
-      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-      req.headers.get('x-real-ip');
+
+    const emailOrUsername = typeof rawIdentity === 'string' ? rawIdentity.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken : null;
+
+    if (!emailOrUsername || !password) {
+      return NextResponse.json(
+        { error: '请输入账号和密码' },
+        { status: 400, headers: NO_STORE_HEADERS },
+      );
+    }
+
+    const ip = resolveClientIp(req.headers);
+    const skipTurnstile = !isBrowserRequest(req);
     const user = await getSystemSettingsService().loginPublic({
       emailOrUsername,
       password,
+      turnstileToken,
       remoteIp: ip,
-      skipTurnstile: true,
+      skipTurnstile,
     });
     if (!user) {
-      return NextResponse.json({ error: '账号或密码错误' }, { status: 401 });
+      return NextResponse.json(
+        { error: '账号或密码错误' },
+        { status: 401, headers: NO_STORE_HEADERS },
+      );
     }
     return NextResponse.json(
       { user: publicUser(user) },
-      { headers: { 'Cache-Control': 'no-store' } },
+      { headers: NO_STORE_HEADERS },
     );
   } catch (error) {
     if (error instanceof AppError) {
       return NextResponse.json(
         { error: error.message, code: error.code },
-        { status: error.status || 400 },
+        { status: error.status || 400, headers: NO_STORE_HEADERS },
       );
     }
-    return NextResponse.json({ error: '登录失败' }, { status: 500 });
+    logPublicApiError('[api/auth/login]', error);
+    return NextResponse.json(
+      { error: '登录失败' },
+      { status: 500, headers: NO_STORE_HEADERS },
+    );
   }
 }
