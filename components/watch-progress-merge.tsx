@@ -2,7 +2,10 @@
 
 import { useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { mergeGuestWatchProgressIfNeeded } from '@/components/watch-player';
+import {
+  mergeGuestMangaProgressIfNeeded,
+  mergeGuestWatchProgressIfNeeded,
+} from '@/lib/client/watch-progress-storage';
 
 /** Runs once on authenticated site shells to absorb guest localStorage history. */
 export function WatchProgressMergeOnLogin({ enabled }: { enabled: boolean }) {
@@ -10,10 +13,17 @@ export function WatchProgressMergeOnLogin({ enabled }: { enabled: boolean }) {
   const ran = useRef(false);
 
   useEffect(() => {
-    if (!enabled || ran.current) return;
+    if (!enabled) {
+      ran.current = false;
+      return;
+    }
+    if (ran.current) return;
     ran.current = true;
-    void mergeGuestWatchProgressIfNeeded().then((merged) => {
-      if (merged > 0) router.refresh();
+    void Promise.all([
+      mergeGuestWatchProgressIfNeeded(),
+      mergeGuestMangaProgressIfNeeded(),
+    ]).then(([mergedWatch, mergedManga]) => {
+      if (mergedWatch + mergedManga > 0) router.refresh();
     });
   }, [enabled, router]);
   return null;

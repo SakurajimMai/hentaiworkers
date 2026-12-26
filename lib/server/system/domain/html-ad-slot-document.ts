@@ -20,9 +20,10 @@ export function buildPublicHtmlAdDocument(
   if (ref.kind === 'feed') {
     const slot = ads.feedSlots[ref.id];
     if (!slot?.html.trim()) return null;
+    const clickUrl = slot.href.trim();
     return options.fluid
-      ? buildHtmlAdSrcDoc(slot.html, mid, {}, '', true)
-      : buildHtmlAdSrcDoc(slot.html, mid, resolveAdDimensions(slot));
+      ? buildHtmlAdSrcDoc(slot.html, mid, {}, clickUrl, true)
+      : buildHtmlAdSrcDoc(slot.html, mid, resolveAdDimensions(slot), clickUrl);
   }
   if (ref.kind === 'reader') {
     const slot = ads.reader[ref.id];

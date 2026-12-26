@@ -137,6 +137,7 @@ export type PublicReaderAdSlot = {
   enabled: boolean;
   html: string;
   interval: number;
+  floating?: boolean;
 };
 
 export type PublicPlayerPreRollAd = {

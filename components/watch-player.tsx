@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef } from 'react';
 import { ArtPlayer } from '@/components/art-player';
 import type { ClientPlayerConfig } from '@/lib/client/player-config';
 import {
-  clearLocalWatchProgress,
   isCompletedProgress,
   readLocalWatchProgress,
   upsertLocalWatchProgress,
@@ -13,7 +12,51 @@ import {
 } from '@/lib/client/watch-progress-storage';
 
 const FLUSH_INTERVAL_MS = 20_000;
-const SEEK_RESUME_THRESHOLD = 5;
+export const SEEK_RESUME_THRESHOLD = 5;
+
+export type WatchProgressClientEvent =
+  | 'play_start'
+  | 'play_progress'
+  | 'play_25_percent'
+  | 'play_50_percent'
+  | 'play_75_percent'
+  | 'play_complete'
+  | 'pause'
+  | null;
+
+export function isPreRollOverlayActive(
+  art: Pick<Artplayer, 'template'> | null | undefined,
+): boolean {
+  if (!art?.template) return false;
+  const adsEl = (art.template as { $ads?: HTMLElement }).$ads;
+  if (adsEl && adsEl.style.display !== 'none') return true;
+  const playerEl = art.template.$player as HTMLElement | undefined;
+  if (playerEl?.querySelector?.('.vast-ad[data-vast-slot="preroll"]')) return true;
+  return false;
+}
+
+export function shouldSuppressWatchProgressFlush(options: {
+  preRollActive: boolean;
+  contentPlayed: boolean;
+  positionSeconds: number;
+  durationSeconds: number;
+  resumeFromSeconds: number;
+  didResume: boolean;
+  clientEvent: WatchProgressClientEvent;
+}): boolean {
+  if (options.preRollActive) return true;
+  if (options.clientEvent === 'play_complete') return false;
+  const pos = Number(options.positionSeconds) || 0;
+  const dur = Number(options.durationSeconds) || 0;
+  const resumeFrom = Number(options.resumeFromSeconds) || 0;
+  const awaitingResume =
+    !options.didResume
+    && resumeFrom > SEEK_RESUME_THRESHOLD
+    && (dur <= 0 || resumeFrom < dur * 0.9);
+  if (awaitingResume && pos < 1) return true;
+  if (!options.contentPlayed && pos <= 0) return true;
+  return false;
+}
 
 type Props = {
   animeId: number;
@@ -43,6 +86,9 @@ export function WatchPlayer({
   const artRef = useRef<Artplayer | null>(null);
   const lastFlushAt = useRef(0);
   const startedRef = useRef(false);
+  const contentPlayedRef = useRef(false);
+  const didResumeRef = useRef(false);
+  const resumeFromRef = useRef(0);
   const completedRef = useRef(false);
   const milestonesRef = useRef<Set<number>>(new Set());
   const localSeed = useRef<LocalWatchProgress | null>(null);
@@ -57,15 +103,7 @@ export function WatchPlayer({
     async (
       positionSeconds: number,
       durationSeconds: number,
-      clientEvent:
-        | 'play_start'
-        | 'play_progress'
-        | 'play_25_percent'
-        | 'play_50_percent'
-        | 'play_75_percent'
-        | 'play_complete'
-        | 'pause'
-        | null,
+      clientEvent: WatchProgressClientEvent,
       force = false,
     ) => {
       const completed = isCompletedProgress(positionSeconds, durationSeconds, completedRef.current);
@@ -109,22 +147,24 @@ export function WatchPlayer({
   );
 
   const flushFromPlayer = useCallback(
-    (
-      clientEvent:
-        | 'play_start'
-        | 'play_progress'
-        | 'play_25_percent'
-        | 'play_50_percent'
-        | 'play_75_percent'
-        | 'play_complete'
-        | 'pause'
-        | null,
-      forceInterval = false,
-    ) => {
+    (clientEvent: WatchProgressClientEvent, forceInterval = false) => {
       const art = artRef.current;
       if (!art) return;
       const position = Number(art.currentTime) || 0;
       const duration = Number(art.duration) || initialDurationSeconds || 0;
+      if (
+        shouldSuppressWatchProgressFlush({
+          preRollActive: isPreRollOverlayActive(art),
+          contentPlayed: contentPlayedRef.current,
+          positionSeconds: position,
+          durationSeconds: duration,
+          resumeFromSeconds: resumeFromRef.current,
+          didResume: didResumeRef.current,
+          clientEvent,
+        })
+      ) {
+        return;
+      }
       const now = Date.now();
       if (
         clientEvent === 'play_progress'
@@ -145,13 +185,21 @@ export function WatchPlayer({
     (art: Artplayer) => {
       artRef.current = art;
       startedRef.current = false;
+      contentPlayedRef.current = false;
+      didResumeRef.current = false;
       completedRef.current = false;
       milestonesRef.current = new Set();
       lastFlushAt.current = 0;
 
+      const seed = !loggedIn
+        ? (localSeed.current ?? readLocalWatchProgress().find((r) => r.animeId === animeId) ?? null)
+        : null;
+      localSeed.current = seed;
+
       const resumeFrom = loggedIn
         ? initialPositionSeconds
-        : (localSeed.current?.positionSeconds ?? initialPositionSeconds);
+        : (seed?.positionSeconds ?? initialPositionSeconds);
+      resumeFromRef.current = resumeFrom;
 
       let didResume = false;
       const trySeek = () => {
@@ -159,7 +207,7 @@ export function WatchPlayer({
         const duration =
           Number(art.duration)
           || initialDurationSeconds
-          || localSeed.current?.durationSeconds
+          || seed?.durationSeconds
           || 0;
         if (
           resumeFrom > SEEK_RESUME_THRESHOLD
@@ -170,6 +218,7 @@ export function WatchPlayer({
           try {
             art.currentTime = resumeFrom;
             didResume = true;
+            didResumeRef.current = true;
             const mins = Math.floor(resumeFrom / 60);
             const secs = Math.floor(resumeFrom % 60)
               .toString()
@@ -190,7 +239,10 @@ export function WatchPlayer({
       });
       art.on('ready', trySeek);
 
-      art.on('play', () => {
+      art.on('video:playing', () => {
+        if (isPreRollOverlayActive(art)) return;
+        trySeek();
+        contentPlayedRef.current = true;
         if (!startedRef.current) {
           startedRef.current = true;
           flushFromPlayer('play_start', true);
@@ -198,8 +250,16 @@ export function WatchPlayer({
       });
 
       art.on('video:timeupdate', () => {
+        if (isPreRollOverlayActive(art)) return;
         const duration = Number(art.duration) || 0;
         const currentTime = Number(art.currentTime) || 0;
+        if (currentTime > 0) {
+          contentPlayedRef.current = true;
+          if (!startedRef.current) {
+            startedRef.current = true;
+            flushFromPlayer('play_start', true);
+          }
+        }
         if (!duration || duration <= 0) {
           flushFromPlayer('play_progress');
           return;
@@ -228,6 +288,7 @@ export function WatchPlayer({
 
       art.on('pause', () => flushFromPlayer('pause', true));
       art.on('video:ended', () => {
+        if (isPreRollOverlayActive(art)) return;
         completedRef.current = true;
         flushFromPlayer('play_complete', true);
       });
@@ -246,7 +307,7 @@ export function WatchPlayer({
         if (artRef.current === art) artRef.current = null;
       });
     },
-    [flushFromPlayer, initialDurationSeconds, initialPositionSeconds, loggedIn],
+    [animeId, flushFromPlayer, initialDurationSeconds, initialPositionSeconds, loggedIn],
   );
 
   return (
@@ -254,7 +315,7 @@ export function WatchPlayer({
       key={`${animeId}:${videoUrl}`}
       id={`anime-${animeId}`}
       url={videoUrl}
-      poster={poster}
+      poster={poster ?? cover}
       title={title}
       autoplay
       // Progress is owned by WatchPlayer (server/local merge); avoid dual resume UI.
@@ -266,32 +327,4 @@ export function WatchPlayer({
       className="h-full w-full bg-black"
     />
   );
-}
-
-/** Called after login to push guest history to the server once. */
-export async function mergeGuestWatchProgressIfNeeded(): Promise<number> {
-  const rows = readLocalWatchProgress();
-  if (!rows.length) return 0;
-  try {
-    const res = await fetch('/api/me/watch-progress', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        rows: rows.map((r) => ({
-          animeId: r.animeId,
-          positionSeconds: r.positionSeconds,
-          durationSeconds: r.durationSeconds,
-          completed: r.completed,
-          lastWatchedAt: r.lastWatchedAt,
-        })),
-      }),
-    });
-    if (!res.ok) return 0;
-    clearLocalWatchProgress();
-    const body = (await res.json()) as { merged?: number };
-    return body.merged ?? 0;
-  } catch {
-    return 0;
-  }
 }

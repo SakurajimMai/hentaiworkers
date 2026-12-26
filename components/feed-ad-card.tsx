@@ -1,9 +1,18 @@
 'use client';
 
+import type { MouseEvent } from 'react';
 import { IconMegaphone } from '@/components/icons';
 import { HtmlAd } from '@/components/html-ad';
 import { AspectRatio } from '@/components/ui/aspect-ratio';
 import { resolveAdDimensions, type AdDimensions } from '@/lib/ad-dimensions';
+
+export function sanitizeFeedAdHref(href: string | undefined): string {
+  const trimmed = (href || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  return '';
+}
 
 function FeedAdPlaceholder({ href }: { href?: string }) {
   return (
@@ -33,7 +42,7 @@ export function FeedAdCard({
   className?: string;
 } & AdDimensions) {
   const custom = (html || '').trim();
-  const target = (href || '').trim();
+  const target = sanitizeFeedAdHref(href);
   const size = resolveAdDimensions({ width, height, html: custom });
   const frame = (
     <div className={`${custom ? 'poster-frame' : 'feed-ad-card'} aspect-[2/3] w-full min-w-0`}>
@@ -69,6 +78,22 @@ export function FeedAdCard({
       >
         {frame}
       </a>
+    );
+  }
+  if (target && custom) {
+    const onLetterboxClick = (event: MouseEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest('iframe,a,button')) return;
+      window.open(target, '_blank', 'noopener,noreferrer');
+    };
+    return (
+      <div
+        className={layoutClass}
+        onClick={onLetterboxClick}
+        style={{ cursor: 'pointer' }}
+      >
+        {frame}
+      </div>
     );
   }
   return <div className={layoutClass}>{frame}</div>;

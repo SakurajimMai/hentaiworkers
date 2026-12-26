@@ -26,6 +26,18 @@ import { getCatalogQueryService } from '@/lib/server/catalog';
 
 export const dynamic = 'force-dynamic';
 
+const JUNK_TAG_TOKENS = new Set(['add', 'remove']);
+
+function filterDisplayTags<T extends { name: string }>(
+  tags: readonly T[] | null | undefined,
+): T[] {
+  if (!tags?.length) return [];
+  return tags.filter((tag) => {
+    const normalized = tag.name.trim().toLowerCase();
+    return normalized.length > 0 && !JUNK_TAG_TOKENS.has(normalized);
+  });
+}
+
 export async function generateMetadata({
   params,
 }: {
@@ -36,12 +48,13 @@ export async function generateMetadata({
   if (!Number.isFinite(id)) return { title: '作品不存在' };
   const anime = await getAnimeById(id);
   if (!anime) return { title: '作品不存在', robots: { index: false, follow: false } };
+  const visibleTags = filterDisplayTags(anime.tags);
   const description = anime.description?.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim()
     || `在线观看 ${anime.title}，支持播放进度同步与收藏。`;
   return {
     title: anime.title,
     description: description.slice(0, 160),
-    keywords: anime.tags?.length ? anime.tags.map((tag) => tag.name) : undefined,
+    keywords: visibleTags.length ? visibleTags.map((tag) => tag.name) : undefined,
     alternates: { canonical: `/watch/${id}` },
     openGraph: pageOpenGraph({
       siteName: (await getSiteSeo()).title,
@@ -81,11 +94,13 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
   const fanartList = anime.fanart
     ? anime.fanart.split(',').map((u) => u.trim()).filter(Boolean)
     : [];
+  const visibleTags = filterDisplayTags(anime.tags);
   // Same rule as the manga detail page: fall back to the catalog page holding this work.
   const catalogPage = await getCatalogQueryService().findCatalogPage(id, BROWSE_CATALOG_PAGE_SIZE);
   const catalogHref = catalogPage > 1 ? `/browse?page=${catalogPage}` : '/browse';
   const watchUrl = `${siteOrigin()}/watch/${id}`;
   const videoUrl = absoluteMediaUrl(anime.videoUrl);
+  const thumbnailUrl = absoluteMediaUrl(anime.cover);
 
   return (
     <div className="pb-20 sm:pb-24">
@@ -96,7 +111,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
           name: anime.title,
           alternateName: [anime.titleJapanese, anime.titleEnglish].filter(Boolean),
           description: anime.description?.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim() || `在线观看 ${anime.title}`,
-          thumbnailUrl: anime.cover ? [anime.cover] : undefined,
+          thumbnailUrl: thumbnailUrl ? [thumbnailUrl] : undefined,
           // Google requires contentUrl or embedUrl for video results; the page itself is not an embed.
           contentUrl: videoUrl,
           uploadDate: isoDate(anime.createdAt),
@@ -104,7 +119,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
           url: watchUrl,
           inLanguage: 'ja',
           isFamilyFriendly: false,
-          keywords: anime.tags?.length ? anime.tags.map((tag) => tag.name).join(', ') : undefined,
+          keywords: visibleTags.length ? visibleTags.map((tag) => tag.name).join(', ') : undefined,
           interactionStatistic: anime.viewCount != null
             ? {
                 '@type': 'InteractionCounter',
@@ -135,6 +150,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
             <WatchPlayer
               animeId={id}
               videoUrl={anime.videoUrl}
+              poster={anime.cover}
               title={anime.title}
               cover={anime.cover}
               initialPositionSeconds={progress?.positionSeconds ?? 0}
@@ -158,8 +174,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
 
         <BannerAd
           placement="watch"
-          desktopHtml={adsConfig.banners.watch.desktopHtml}
-          mobileHtml={adsConfig.banners.watch.mobileHtml}
+          {...adsConfig.banners.watch}
           className="mt-5"
         />
 
@@ -233,11 +248,11 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
           </div>
 
           <aside>
-            {anime.tags && anime.tags.length > 0 && (
+            {visibleTags.length > 0 && (
               <div className="surface-panel p-5 lg:sticky lg:top-20">
                 <h2 className="font-meta mb-3">里番标签</h2>
                 <div className="flex flex-wrap gap-1.5">
-                  {anime.tags.map((tag, i) => {
+                  {visibleTags.map((tag, i) => {
                     const pastels = [
                       'bg-secondary text-secondary-foreground',
                       'bg-[hsl(var(--success-soft))] text-[hsl(var(--success))]',
@@ -247,7 +262,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
                     return (
                       <Link
                         key={tag.id}
-                        href={`/browse?tag=${tag.id}&tagName=${encodeURIComponent(tag.name)}`}
+                        href={`/browse?tag=${tag.id}`}
                         className={`inline-flex rounded-full px-2.5 py-1 font-ui text-[11px] font-medium ${pastels[i % pastels.length]}`}
                       >
                         {tag.name}

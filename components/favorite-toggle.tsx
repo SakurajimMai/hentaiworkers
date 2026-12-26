@@ -107,7 +107,9 @@ function FavoriteControl({
       if (result.ok) {
         setOn(result.favorited);
         if (!result.favorited) onRemoved?.();
-        router.refresh();
+        if (variant === 'heart') {
+          router.refresh();
+        }
         return;
       }
       setOn(previous);

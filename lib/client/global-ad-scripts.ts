@@ -1,5 +1,6 @@
 export const GLOBAL_AD_EXCLUDED_PREFIXES = [
   '/admin',
+  '/account',
   '/login',
   '/register',
   '/forgot-password',
@@ -12,6 +13,19 @@ export function shouldLoadGlobalAdScripts(pathname: string | null | undefined): 
   return !GLOBAL_AD_EXCLUDED_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   );
+}
+
+export function syncGlobalAdHostsVisibility(
+  allowed: boolean,
+  doc: Document = document,
+): void {
+  Array.from(doc.querySelectorAll('[data-hw-global-ad]')).forEach((node) => {
+    const el = node as HTMLElement;
+    el.hidden = !allowed;
+    if (el.style) {
+      el.style.display = allowed ? '' : 'none';
+    }
+  });
 }
 
 export function injectGlobalAdHtml(

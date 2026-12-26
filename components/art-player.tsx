@@ -50,6 +50,31 @@ export type ArtPlayerProps = {
   onReady?: (art: Artplayer) => void;
 };
 
+export function serializeClientPlayerConfig(config: ClientPlayerConfig): string {
+  return JSON.stringify({
+    enableContextMenu: Boolean(config.enableContextMenu),
+    theme: config.theme || '',
+    preRollAd: {
+      enabled: Boolean(config.preRollAd.enabled),
+      videoUrl: config.preRollAd.videoUrl || '',
+      imageUrl: config.preRollAd.imageUrl || '',
+      html: config.preRollAd.html || '',
+      clickUrl: config.preRollAd.clickUrl || '',
+      playDuration: Number(config.preRollAd.playDuration) || 0,
+      totalDuration: Number(config.preRollAd.totalDuration) || 0,
+      muted: Boolean(config.preRollAd.muted),
+    },
+    pauseAd: {
+      enabled: Boolean(config.pauseAd.enabled),
+      videoUrl: config.pauseAd.videoUrl || '',
+      imageUrl: config.pauseAd.imageUrl || '',
+      html: config.pauseAd.html || '',
+      clickUrl: config.pauseAd.clickUrl || '',
+      muted: Boolean(config.pauseAd.muted),
+    },
+  });
+}
+
 type HlsConstructor = typeof HlsType;
 
 function normalizeMediaUrl(url: string): string | null {
@@ -417,10 +442,14 @@ export function ArtPlayer({
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
   const config = playerConfig ?? DEFAULT_CLIENT_PLAYER_CONFIG;
+  const configKey = serializeClientPlayerConfig(config);
+  const configRef = useRef(config);
+  configRef.current = config;
   const effectiveTheme = theme || config.theme || '#E53935';
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const activeConfig = configRef.current;
     const container = containerRef.current;
     const mediaUrl = normalizeMediaUrl(url);
     if (!container || !mediaUrl) {
@@ -450,7 +479,7 @@ export function ArtPlayer({
         mediaKind === 'hls'
         || (mediaKind === 'auto' && detectHls(mediaUrl));
 
-      const preRoll = config.preRollAd;
+      const preRoll = activeConfig.preRollAd;
       const wantsAdsPlugin = !isVastUrl(preRoll.videoUrl) && shouldEnablePreRollPlugin(preRoll);
       let preRollActive = wantsAdsPlugin;
 
@@ -469,7 +498,7 @@ export function ArtPlayer({
 
       ArtplayerCtor.REMOVE_SRC_WHEN_DESTROY = false;
       restoreContextMenu = ArtplayerCtor.CONTEXTMENU;
-      ArtplayerCtor.CONTEXTMENU = config.enableContextMenu;
+      ArtplayerCtor.CONTEXTMENU = activeConfig.enableContextMenu;
 
       const useHlsCustomType = Boolean(wantsHls && HlsCtor);
       const plugins: Array<(art: Artplayer) => unknown> = [];
@@ -523,7 +552,7 @@ export function ArtPlayer({
         lock: true,
         hotkey: true,
         lang: 'zh-cn',
-        contextmenu: config.enableContextMenu ? undefined : [],
+        contextmenu: activeConfig.enableContextMenu ? undefined : [],
         plugins,
         moreVideoAttr: {
           preload: 'none',
@@ -567,18 +596,20 @@ export function ArtPlayer({
         /* ignore */
       }
 
-      if (!config.enableContextMenu) {
+      if (!activeConfig.enableContextMenu) {
         container.addEventListener('contextmenu', blockBrowserContextMenu);
         art.template.$player?.addEventListener('contextmenu', blockBrowserContextMenu);
       }
 
-      // Track pre-roll lifecycle so pause ads never cover the ad plugin.
+      // Track pre-roll lifecycle so pause ads and paused mask never cover ad overlays.
       // Local non-null alias: art is constructed above and only nulled on cancel/destroy.
       const player = art;
+      const vastActive = installVast(player, activeConfig, () => preRollActive);
+
       // With preload=none, loadstart can fire without fetching media or reaching
       // canplay. Keep the paused player actionable instead of spinning forever.
       const showPausedPlayback = () => {
-        if (cancelled || player.isDestroy || preRollActive) return;
+        if (cancelled || player.isDestroy || preRollActive || vastActive()) return;
         if (player.video.paused && !player.video.seeking && !player.video.error) {
           player.loading.show = false;
           player.mask.show = true;
@@ -619,9 +650,8 @@ export function ArtPlayer({
         schedulePreRollClear(50);
       });
 
-      const vastActive = installVast(player, config, () => preRollActive);
-      if (!isVastUrl(config.pauseAd.videoUrl)) {
-        mountPauseAd(player, config.pauseAd, () => preRollActive || vastActive());
+      if (!isVastUrl(activeConfig.pauseAd.videoUrl)) {
+        mountPauseAd(player, activeConfig.pauseAd, () => preRollActive || vastActive());
       }
       installRotateSetting(player);
       installMobileLandscape(player);
@@ -714,7 +744,7 @@ export function ArtPlayer({
       artRef.current = null;
       art = null;
     };
-  }, [url, poster, id, autoPlayback, autoplay, effectiveTheme, mediaKind, config, playerConfig]);
+  }, [url, poster, id, autoPlayback, autoplay, effectiveTheme, mediaKind, configKey]);
 
   return (
     <div className={className ?? 'relative h-full w-full bg-black'} data-player="artplayer">
