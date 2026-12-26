@@ -3,10 +3,16 @@ import test from 'node:test';
 import {
   MAX_SITEMAP_URLS,
   SITEMAP_CHUNK_SIZE,
+  buildAnimeSitemap,
+  buildMangaSitemap,
+  buildMangaTagSitemap,
   buildSitemapIndex,
   buildSitemapSection,
   buildSitemapSections,
+  buildTagSitemap,
   chunkSitemapEntries,
+  isScraperJunkTagName,
+  normalizeHttpImageUrl,
   parseSitemapSectionName,
   renderSitemapIndex,
   renderUrlSet,
@@ -19,8 +25,12 @@ const source: SitemapSource = {
     { id: 8, createdAt: 'not-a-date', updatedAt: null, cover: '/relative.jpg' },
   ],
   mangas: [{ id: 11, slug: 'demo', updatedAt: '2026-01-02T00:00:00.000Z', coverUrl: 'https://image.example/m11.jpg' }],
-  tags: [{ id: 3, name: '科幻 & 冒险' }],
-  mangaTags: ['NTR', ' 巨乳 ', 'NTR', ''],
+  tags: [
+    { id: 3, name: '科幻 & 冒险' },
+    { id: 913, name: 'add' },
+    { id: 914, name: ' REMOVE ' },
+  ],
+  mangaTags: ['NTR', ' 巨乳 ', 'NTR', '', 'Add', 'remove'],
 };
 
 test('sitemap index lists one chunked file per non-empty section with the newest lastmod', () => {
@@ -133,4 +143,95 @@ test('xml renderers escape values, include image extensions only when needed and
   assert.match(index, /<sitemapindex xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
   assert.match(index, /<sitemap><loc>https:\/\/anime\.example\.com\/sitemaps\/pages\.xml<\/loc><\/sitemap>/);
   assert.match(index, /<sitemap><loc>https:\/\/anime\.example\.com\/sitemaps\/animes-1\.xml<\/loc><lastmod>2026-01-02T00:00:00\.000Z<\/lastmod><\/sitemap>/);
+});
+
+test('cover image URLs with spaces, Unicode, unencoded #, brackets and stray % become valid RFC 3986 URIs', () => {
+  const animeEntries = buildAnimeSitemap('https://www.ixacg.de', [
+    {
+      id: 1,
+      createdAt: '2025-01-10T00:00:00.000Z',
+      updatedAt: null,
+      cover: 'https://static.ixacg.de/2025/01/OVA イクイク サキュバス再教育 ＃2/fanart.jpg',
+    },
+    {
+      id: 2,
+      createdAt: null,
+      updatedAt: null,
+      cover: 'https://static.ixacg.de/2025/01/[雷火剣] Title #2 | 100% Pure/fanart.jpg',
+    },
+    {
+      id: 3,
+      createdAt: null,
+      updatedAt: null,
+      cover: 'https://static.ixacg.de/2025/01/already%20encoded%232.jpg?v=1&label=中文 封面',
+    },
+  ]);
+
+  assert.deepEqual(animeEntries[0].images, [
+    'https://static.ixacg.de/2025/01/OVA%20%E3%82%A4%E3%82%AF%E3%82%A4%E3%82%AF%20%E3%82%B5%E3%82%AD%E3%83%A5%E3%83%90%E3%82%B9%E5%86%8D%E6%95%99%E8%82%B2%20%EF%BC%832/fanart.jpg',
+  ]);
+  assert.deepEqual(animeEntries[1].images, [
+    'https://static.ixacg.de/2025/01/%5B%E9%9B%B7%E7%81%AB%E5%89%A3%5D%20Title%20%232%20%7C%20100%25%20Pure/fanart.jpg',
+  ]);
+  assert.deepEqual(animeEntries[2].images, [
+    'https://static.ixacg.de/2025/01/already%20encoded%232.jpg?v=1&label=%E4%B8%AD%E6%96%87%20%E5%B0%81%E9%9D%A2',
+  ]);
+
+  const mangaEntries = buildMangaSitemap('https://www.ixacg.de', [
+    {
+      id: 42,
+      slug: 'demo',
+      updatedAt: null,
+      coverUrl: 'https://image.ixacg.de/manga/単行本 #1/cover 01.webp',
+    },
+  ]);
+  assert.deepEqual(mangaEntries[0].images, [
+    'https://image.ixacg.de/manga/%E5%8D%98%E8%A1%8C%E6%9C%AC%20%231/cover%2001.webp',
+  ]);
+
+  for (const entry of [...animeEntries, ...mangaEntries]) {
+    for (const imageUrl of entry.images ?? []) {
+      assert.doesNotMatch(imageUrl, /[\s\u0080-\uFFFF#\[\]|^`{}]/, `invalid RFC 3986 char in ${imageUrl}`);
+      assert.doesNotMatch(imageUrl, /%(?![0-9A-Fa-f]{2})/, `stray percent in ${imageUrl}`);
+    }
+  }
+
+  assert.equal(normalizeHttpImageUrl('/relative/cover.jpg'), undefined);
+  assert.equal(normalizeHttpImageUrl('javascript:alert(1)'), undefined);
+});
+
+test('scraper button tokens (add, remove) are filtered out of tag and manga-tag sitemaps', () => {
+  assert.equal(isScraperJunkTagName('add'), true);
+  assert.equal(isScraperJunkTagName(' REMOVE '), true);
+  assert.equal(isScraperJunkTagName('Add'), true);
+  assert.equal(isScraperJunkTagName('   '), true);
+  assert.equal(isScraperJunkTagName('科幻'), false);
+  assert.equal(isScraperJunkTagName('Additional'), false);
+
+  assert.deepEqual(
+    buildTagSitemap('https://www.ixacg.de', [
+      { id: 10, name: '纯爱' },
+      { id: 913, name: 'add' },
+      { id: 914, name: 'Remove' },
+      { id: 11, name: 'Addons' },
+    ]).map((entry) => entry.url),
+    ['https://www.ixacg.de/browse?tag=10', 'https://www.ixacg.de/browse?tag=11'],
+  );
+
+  assert.deepEqual(
+    buildMangaTagSitemap('https://www.ixacg.de', ['add', ' REMOVE ', '单行本', '   ']).map((entry) => entry.url),
+    ['https://www.ixacg.de/manga?tag=%E5%8D%95%E8%A1%8C%E6%9C%AC'],
+  );
+
+  // If all tags are junk tokens, the tag sections stay empty and are omitted from the sitemap index.
+  const junkOnlyIndex = buildSitemapIndex('https://www.ixacg.de', {
+    animes: [],
+    mangas: [],
+    tags: [
+      { id: 913, name: 'add' },
+      { id: 914, name: 'remove' },
+    ],
+    mangaTags: ['ADD', 'remove'],
+  });
+  assert.deepEqual(junkOnlyIndex.map((entry) => entry.url), ['https://www.ixacg.de/sitemaps/pages.xml']);
 });

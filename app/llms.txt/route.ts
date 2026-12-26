@@ -22,13 +22,14 @@ export async function GET() {
 ## Content pages
 
 - Video detail pages use /watch/{id} and expose the title, description, tags, media player, and related works.
-- Manga detail pages use /manga/{slug} and expose the title, source label, description, cover, and reading entry point.
-- Manga reading pages use /manga/{slug}/read/{number}; the detail page is the preferred summary URL.
+- Manga detail pages use /manga/{id} and expose the title, author, tags, description, cover, chapter directory, and reading entry point.
+- Manga reading pages use /manga/{id}/read/{number} (marked noindex, follow); /manga/{id} is the preferred summary URL.
 
 ## Indexing guidance
 
-- The homepage, video catalog, manga catalog, and detail pages are server-rendered and may be indexed.
-- Admin, account, history, favorites, authentication, API, search-result, and reader utility routes are disallowed in robots.txt and are not discovery pages.
+- The homepage, video catalog (/browse), manga catalog (/manga), curated tag listings, and detail pages (/watch/{id}, /manga/{id}) are server-rendered and may be indexed.
+- API (/api), ad frames (/ads/), search (/search), authentication (/login, /register, /reset-password, /forgot-password, /verify-email), and personal library/account routes (/history, /favorites, /account) are disallowed in robots.txt and are not discovery pages.
+- Manga reader routes (/manga/{id}/read/{number}), uncurated manga tag filters, and in-page search views emit robots noindex, follow so crawlers consolidate indexing on canonical catalog and work detail pages.
 - Content is provided by the site operator and should be attributed to the original rights holders where applicable.
 
 ## Site map

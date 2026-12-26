@@ -1,11 +1,26 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { pageSocialMetadata } from '@/lib/seo';
+import { getSiteSeo } from '@/lib/server/site-metadata';
 
-export const metadata: Metadata = {
-  title: '使用条款',
-  description: '本站服务使用约定与内容说明。',
-  alternates: { canonical: '/terms' },
-};
+const PAGE_TITLE = '使用条款';
+const PAGE_DESCRIPTION = '本站服务使用约定与内容说明。';
+
+export async function generateMetadata(): Promise<Metadata> {
+  const seo = await getSiteSeo().catch(() => ({ title: 'AnimeStream', subtitle: '里番与漫画' }));
+  return {
+    title: PAGE_TITLE,
+    description: PAGE_DESCRIPTION,
+    alternates: { canonical: '/terms' },
+    ...pageSocialMetadata({
+      title: PAGE_TITLE,
+      siteName: seo.title || 'AnimeStream',
+      siteSubtitle: seo.subtitle,
+      description: PAGE_DESCRIPTION,
+      url: '/terms',
+    }),
+  };
+}
 
 export default function TermsPage() {
   return (

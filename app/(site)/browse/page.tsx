@@ -6,9 +6,17 @@ import { AnimeCard } from '@/components/AnimeCard';
 import { IconClock, IconTrendingUp } from '@/components/icons';
 import { FeedAdCard } from '@/components/feed-ad-card';
 import { Pagination } from '@/components/pagination';
-import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, listTags, type SortType } from '@/lib/anime-service';
+import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, listTags, type SortType, type TagSummary } from '@/lib/anime-service';
 import { StructuredData } from '@/components/structured-data';
-import { followOnlyRobots, indexableRobots, pageOpenGraph, siteOrigin } from '@/lib/seo';
+import {
+  buildBrowseCanonicalPath,
+  buildBrowseHref,
+  followOnlyRobots,
+  indexableRobots,
+  pageSocialMetadata,
+  selectBrowseFilterTags,
+  siteOrigin,
+} from '@/lib/seo';
 import {
   interleaveFeedAds,
   withSmartlinkFallback,
@@ -26,6 +34,15 @@ function parseTagId(sp: BrowseSearchParams): number | undefined {
   return Number.isFinite(id) && id > 0 ? id : undefined;
 }
 
+const loadBrowseTags = cache(async (): Promise<readonly TagSummary[]> => {
+  try {
+    return await listTags();
+  } catch (error) {
+    console.error('loadBrowseTags failed', error);
+    return [];
+  }
+});
+
 /**
  * Resolve the human name from the id alone. `?tagName=` is never trusted: it decides the title,
  * the description and the JSON-LD, so honouring it would let any URL mint an indexable page for a
@@ -33,12 +50,7 @@ function parseTagId(sp: BrowseSearchParams): number | undefined {
  */
 const resolveTagName = cache(async (tagId: number | undefined): Promise<string> => {
   if (!tagId) return '';
-  try {
-    return (await listTags()).find((tag) => tag.id === tagId)?.name ?? '';
-  } catch (error) {
-    console.error('resolveTagName failed', error);
-    return '';
-  }
+  return (await loadBrowseTags()).find((tag) => tag.id === tagId)?.name ?? '';
 });
 
 /** Listing data is read by both generateMetadata and the page; share one query per request. */
@@ -60,49 +72,56 @@ export async function generateMetadata({
   const search = typeof sp.search === 'string' ? sp.search.trim() : '';
   const tagId = parseTagId(sp);
   const tag = await resolveTagName(tagId);
-  const popular = sp.sort === 'popular';
+  const hasValidTag = Boolean(tagId && tag);
+  const sort: SortType = sp.sort === 'popular' ? 'popular' : 'latest';
+  const popular = sort === 'popular';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
-  const pageSuffix = page > 1 ? `（第 ${page} 页）` : '';
+  // A page past the end renders an empty grid, so it must not be offered as its own landing page.
+  const withinRange =
+    page === 1 ||
+    (await loadBrowsePage(page, search, tagId ?? 0, sort)
+      .then((data) => page <= Math.max(1, data.pagination.totalPages))
+      .catch(() => false));
+  const pageSuffix = page > 1 && withinRange ? `（第 ${page} 页）` : '';
   const title = search
     ? `搜索：${search}`
-    : tag
+    : hasValidTag
       ? `${tag} · 里番${pageSuffix}`
-      : popular
-        ? `热门里番${pageSuffix}`
-        : `最近更新里番${pageSuffix}`;
+      : tagId
+        ? '里番目录'
+        : popular
+          ? `热门里番${pageSuffix}`
+          : `最近更新里番${pageSuffix}`;
   const seo = await getSiteSeo().catch(() => ({ title: 'AnimeStream', subtitle: '里番与漫画' }));
   const brand = seo.title || 'AnimeStream';
   const description = search
     ? `在 ${brand} 中搜索包含“${search}”的里番视频。`
-    : tag
+    : hasValidTag
       ? `浏览 ${brand} 的「${tag}」标签作品。`
       : popular
         ? `浏览 ${brand} 里番片库中近期受欢迎的作品。`
         : `浏览 ${brand} 里番片库的最近更新内容。`;
-  const query = new URLSearchParams();
-  if (tagId) query.set('tag', String(tagId));
-  if (popular) query.set('sort', 'popular');
-  if (page > 1) query.set('page', String(page));
-  const canonical = query.toString() ? `/browse?${query.toString()}` : '/browse';
-  // A page past the end renders an empty grid, so it must not be offered as its own landing page.
-  const withinRange =
-    page === 1 ||
-    (await loadBrowsePage(page, search, tagId ?? 0, popular ? 'popular' : 'latest')
-      .then((data) => page <= Math.max(1, data.pagination.totalPages))
-      .catch(() => false));
+  const canonical = buildBrowseCanonicalPath({
+    search,
+    tagId,
+    hasValidTag,
+    sort,
+    page,
+    withinRange,
+  });
   // A tag id that no longer exists must not compete with the catalog page in the index.
-  const indexable = !search && (!tagId || Boolean(tag)) && withinRange;
+  const indexable = !search && (!tagId || hasValidTag) && withinRange;
   return {
     title,
     description,
     alternates: { canonical },
-    openGraph: pageOpenGraph({
+    ...pageSocialMetadata({
       siteName: brand,
+      siteSubtitle: seo.subtitle,
       title,
       description,
       type: 'website',
       url: canonical,
-      images: [{ url: '/opengraph-image', alt: brand }],
     }),
     robots: indexable ? indexableRobots : followOnlyRobots,
   };
@@ -117,8 +136,14 @@ export default async function BrowsePage({
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
   const search = typeof sp.search === 'string' ? sp.search.trim() : '';
   const tagId = parseTagId(sp);
-  const tagName = (await resolveTagName(tagId)) || undefined;
+  const [allTags, resolvedTagName] = await Promise.all([
+    loadBrowseTags(),
+    resolveTagName(tagId),
+  ]);
+  const tagName = resolvedTagName || undefined;
+  const hasValidTag = Boolean(tagId && tagName);
   const sort: SortType = sp.sort === 'popular' ? 'popular' : 'latest';
+  const filterTags = selectBrowseFilterTags(allTags, hasValidTag ? tagId : undefined);
 
   let data: Awaited<ReturnType<typeof listAnimes>> | null = null;
   let hasError = false;
@@ -128,30 +153,36 @@ export default async function BrowsePage({
     hasError = true;
   }
 
+  const withinRange = page === 1 || Boolean(data && page <= Math.max(1, data.pagination.totalPages));
+  const outOfRange = Boolean(data && page > 1 && page > Math.max(1, data.pagination.totalPages));
+
   const heading = search
     ? `「${search}」`
-    : tagId
-      ? tagName || '标签'
-      : sort === 'popular'
-        ? '热门'
-        : '最近更新';
+    : hasValidTag
+      ? tagName!
+      : tagId
+        ? '里番目录'
+        : sort === 'popular'
+          ? '热门'
+          : '最近更新';
 
-  const qs = (next: Record<string, string | undefined>) => {
-    const p = new URLSearchParams();
-    const merged = {
-      search,
-      tag: tagId ? String(tagId) : undefined,
-      tagName,
-      sort: sort === 'popular' ? 'popular' : undefined,
-      page: '1',
+  const canonicalPath = buildBrowseCanonicalPath({
+    search,
+    tagId,
+    hasValidTag,
+    sort,
+    page,
+    withinRange,
+  });
+
+  const qs = (next: { search?: string; tagId?: number; sort?: SortType; page?: number }) =>
+    buildBrowseHref({
+      search: search || undefined,
+      tagId: hasValidTag ? tagId : undefined,
+      sort,
+      page: 1,
       ...next,
-    };
-    Object.entries(merged).forEach(([k, v]) => {
-      if (v) p.set(k, v);
     });
-    const s = p.toString();
-    return s ? `/browse?${s}` : '/browse';
-  };
 
   const adsConfig = data && data.data.length > 0
     ? await getSystemSettingsService().getPublicAdsConfig()
@@ -176,34 +207,79 @@ export default async function BrowsePage({
             description: tagName
               ? `${siteTitle}「${tagName}」标签下的里番作品。`
               : `${siteTitle} 里番视频目录，支持按标题、标签和热门程度浏览。`,
-            url: `${siteOrigin()}${page > 1 ? qs({ page: String(page) }) : '/browse'}`,
+            url: `${siteOrigin()}${canonicalPath}`,
           }}
         />
-        <div className="mb-8 sm:mb-10 flex flex-col sm:flex-row sm:items-end gap-5 border-b border-border pb-6">
-          <div className="flex-1 min-w-0">
-            <h1 className="section-title text-3xl sm:text-4xl text-ink">{heading}</h1>
+        <header className="mb-8 sm:mb-10 border-b border-border pb-6">
+          <div className="flex flex-col sm:flex-row sm:items-end gap-5">
+            <div className="flex-1 min-w-0">
+              {tagName ? <p className="font-meta mb-2">里番标签</p> : null}
+              <h1 className="section-title text-3xl sm:text-4xl text-ink">{heading}</h1>
+              {(tagId || search) && (
+                <p className="mt-3">
+                  <Link href="/browse" className="link-soft font-ui text-[13px]">
+                    查看全部里番
+                  </Link>
+                </p>
+              )}
+            </div>
+            <div className="inline-flex self-start sm:self-auto items-center gap-1 rounded-full border border-border bg-card p-1 shadow-sm">
+              <Link
+                href={qs({ sort: 'latest' })}
+                aria-current={sort === 'latest' ? 'page' : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-ui text-[12px] font-medium transition-all ${
+                  sort === 'latest' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-soft hover:text-ink hover:bg-secondary'
+                }`}
+              >
+                <IconClock size={13} />
+                最近更新
+              </Link>
+              <Link
+                href={qs({ sort: 'popular' })}
+                aria-current={sort === 'popular' ? 'page' : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-ui text-[12px] font-medium transition-all ${
+                  sort === 'popular' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-soft hover:text-ink hover:bg-secondary'
+                }`}
+              >
+                <IconTrendingUp size={13} />
+                热门
+              </Link>
+            </div>
           </div>
-          <div className="inline-flex items-center gap-1 rounded-full border border-border bg-card p-1 shadow-sm">
-            <Link
-              href={qs({ sort: undefined })}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-ui text-[12px] font-medium transition-all ${
-                sort === 'latest' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-soft hover:text-ink hover:bg-secondary'
-              }`}
-            >
-              <IconClock size={13} />
-              最近更新
-            </Link>
-            <Link
-              href={qs({ sort: 'popular' })}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 font-ui text-[12px] font-medium transition-all ${
-                sort === 'popular' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-soft hover:text-ink hover:bg-secondary'
-              }`}
-            >
-              <IconTrendingUp size={13} />
-              热门
-            </Link>
-          </div>
-        </div>
+
+          {filterTags.length > 0 && (
+            <nav className="mt-5 flex flex-wrap items-center gap-1.5" aria-label="里番标签筛选">
+              <Link
+                href={buildBrowseHref({ sort })}
+                aria-current={!tagId && !search ? 'page' : undefined}
+                className={
+                  !tagId && !search
+                    ? 'inline-flex min-h-7 items-center rounded-full bg-ink px-3 py-1 font-ui text-[12px] font-medium text-background'
+                    : 'inline-flex min-h-7 items-center rounded-full border border-border bg-card px-3 py-1 font-ui text-[12px] text-soft transition hover:border-line hover:bg-secondary hover:text-ink'
+                }
+              >
+                全部
+              </Link>
+              {filterTags.map((item) => {
+                const active = hasValidTag && item.id === tagId;
+                return (
+                  <Link
+                    key={item.id}
+                    href={buildBrowseHref({ tagId: item.id, sort })}
+                    aria-current={active ? 'page' : undefined}
+                    className={
+                      active
+                        ? 'inline-flex min-h-7 items-center rounded-full bg-ink px-3 py-1 font-ui text-[12px] font-medium text-background'
+                        : 'inline-flex min-h-7 items-center rounded-full border border-border bg-card px-3 py-1 font-ui text-[12px] text-soft transition hover:border-line hover:bg-secondary hover:text-ink'
+                    }
+                  >
+                    {item.name}
+                  </Link>
+                );
+              })}
+            </nav>
+          )}
+        </header>
 
         {hasError && (
           <div className="notice-error !text-sm !py-4">
@@ -214,11 +290,30 @@ export default async function BrowsePage({
         {data && data.data.length === 0 && (
           <div className="surface-panel max-w-xl mx-auto px-6 py-12 text-center sm:px-10">
             <p className="font-meta mb-2 text-soft">Catalog</p>
-            <p className="section-title text-2xl text-ink">没有找到相关里番</p>
-            <p className="mt-2 font-ui text-sm text-soft leading-relaxed">试试换个关键词，或浏览全部上架内容。</p>
+            <h2 className="section-title text-2xl text-ink">
+              {outOfRange && data.pagination.total > 0
+                ? '这一页没有更多里番了'
+                : tagId && !hasValidTag
+                  ? '未找到该里番标签'
+                  : search || hasValidTag
+                    ? '没有找到相关里番'
+                    : '暂时还没有上架里番'}
+            </h2>
+            <p className="mt-2 font-ui text-sm text-soft leading-relaxed">
+              {outOfRange && data.pagination.total > 0
+                ? `当前共有 ${data.pagination.totalPages} 页内容，请返回第一页继续浏览。`
+                : tagId && !hasValidTag
+                  ? '该标签不存在或暂无上架作品，你可以浏览全部上架内容。'
+                  : search || hasValidTag
+                    ? '试试换个关键词或标签，或浏览全部上架内容。'
+                    : '作品上架后会自动展示在这里。'}
+            </p>
             <div className="mt-6 flex justify-center">
-              <Link href="/browse" className="btn-ink inline-flex">
-                返回里番馆
+              <Link
+                href={outOfRange && data.pagination.total > 0 ? qs({ page: 1 }) : '/browse'}
+                className="btn-ink inline-flex"
+              >
+                {outOfRange && data.pagination.total > 0 ? '返回第一页' : '查看全部里番'}
               </Link>
             </div>
           </div>
@@ -226,6 +321,7 @@ export default async function BrowsePage({
 
         {data && data.data.length > 0 && slots && (
           <>
+            <h2 className="sr-only">作品列表</h2>
             <div className="grid grid-cols-2 gap-x-3 gap-y-7 sm:grid-cols-3 sm:gap-x-4 md:grid-cols-5 md:gap-y-8">
               {slots.map((slot) =>
                 slot.type === 'ad' ? (

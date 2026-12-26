@@ -61,6 +61,10 @@ export function isoDate(value: string | Date | null | undefined): string | undef
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
+function encodeRfc3986Part(part: string): string {
+  return part.replace(/[\[\]|^`{}]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 /**
  * Absolute http(s) URL for structured data, or undefined when the value cannot become one.
  * Catalog media fields may hold a site-relative path, and a VideoObject without contentUrl or
@@ -68,32 +72,155 @@ export function isoDate(value: string | Date | null | undefined): string | undef
  */
 export function absoluteMediaUrl(value: string | null | undefined): string | undefined {
   const raw = value?.trim();
-  if (!raw) return undefined;
+  if (!raw || /^[a-zA-Z][a-zA-Z\d+.-]*:/u.test(raw) && !/^https?:/iu.test(raw)) return undefined;
   try {
-    const url = new URL(raw, `${siteOrigin()}/`);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : undefined;
+    const prepared = raw.replace(/%(?![0-9A-Fa-f]{2})/g, '%25').replaceAll('#', '%23');
+    const url = new URL(prepared, `${siteOrigin()}/`);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+    const auth = url.username ? `${url.username}${url.password ? `:${url.password}` : ''}@` : '';
+    return `${url.protocol}//${auth}${url.host}${encodeRfc3986Part(url.pathname)}${encodeRfc3986Part(url.search)}`;
   } catch {
     return undefined;
   }
 }
 
-export function pageOpenGraph(input: {
+export const DEFAULT_OG_IMAGE_PATH = '/opengraph-image';
+export const DEFAULT_OG_IMAGE_SIZE = { width: 1200, height: 630 } as const;
+
+export type PageOpenGraphImage = {
+  url: string;
+  width?: number;
+  height?: number;
+  alt?: string;
+};
+
+export function buildDefaultOgImage(siteName?: string, siteSubtitle?: string): PageOpenGraphImage {
+  const title = siteName?.trim() || SITE_NAME;
+  const subtitle = siteSubtitle?.trim();
+  return {
+    url: DEFAULT_OG_IMAGE_PATH,
+    ...DEFAULT_OG_IMAGE_SIZE,
+    alt: [title, subtitle].filter(Boolean).join(' · '),
+  };
+}
+
+export type PageSocialMetadataInput = {
   title: string;
   siteName?: string;
+  siteSubtitle?: string;
   description: string;
   url?: string;
-  images?: Array<{ url: string; alt?: string }>;
+  images?: PageOpenGraphImage[];
   type?: 'website' | 'article' | 'video.other';
-}): NonNullable<Metadata['openGraph']> {
+};
+
+export function pageOpenGraph(input: PageSocialMetadataInput): NonNullable<Metadata['openGraph']> {
   return {
     title: input.title,
     description: input.description,
     type: input.type ?? 'website',
     locale: SITE_LOCALE,
-    siteName: input.siteName ?? SITE_NAME,
-    url: input.url,
-    images: input.images,
+    siteName: input.siteName?.trim() || SITE_NAME,
+    ...(input.url !== undefined ? { url: input.url } : {}),
+    ...(input.images !== undefined ? { images: input.images } : {}),
   };
+}
+
+/**
+ * Matching Open Graph + Twitter large-summary card metadata so listing and static pages never
+ * fall back to root homepage `twitter:title` / `twitter:description` or hardcoded OG image alt.
+ */
+export function pageSocialMetadata(
+  input: PageSocialMetadataInput,
+): Pick<Metadata, 'openGraph' | 'twitter'> {
+  const images =
+    input.images && input.images.length > 0
+      ? input.images
+      : [buildDefaultOgImage(input.siteName, input.siteSubtitle)];
+  return {
+    openGraph: pageOpenGraph({
+      ...input,
+      images,
+    }),
+    twitter: {
+      card: 'summary_large_image',
+      title: input.title,
+      description: input.description,
+      images,
+    },
+  };
+}
+
+export function buildBrowseHref(input: {
+  search?: string;
+  tagId?: number;
+  sort?: 'latest' | 'popular';
+  page?: number;
+}): string {
+  const params = new URLSearchParams();
+  const search = input.search?.trim();
+  if (search) params.set('search', search);
+  if (input.tagId && input.tagId > 0) params.set('tag', String(input.tagId));
+  if (input.sort === 'popular') params.set('sort', 'popular');
+  if (input.page && input.page > 1) params.set('page', String(input.page));
+  const query = params.toString();
+  return query ? `/browse?${query}` : '/browse';
+}
+
+export function buildBrowseCanonicalPath(input: {
+  search: string;
+  tagId?: number;
+  hasValidTag: boolean;
+  sort: 'latest' | 'popular';
+  page: number;
+  withinRange: boolean;
+}): string {
+  if (input.search.trim() || (input.tagId && !input.hasValidTag)) {
+    return '/browse';
+  }
+  return buildBrowseHref({
+    tagId: input.hasValidTag ? input.tagId : undefined,
+    sort: input.sort,
+    page: input.withinRange ? input.page : 1,
+  });
+}
+
+export function selectBrowseFilterTags<T extends { id: number; name: string }>(
+  tags: readonly T[],
+  activeTagId?: number,
+  limit = 24,
+): T[] {
+  const valid = tags.filter((tag) => {
+    const normalized = tag.name.trim().toLowerCase();
+    return Boolean(normalized) && normalized !== 'add' && normalized !== 'remove';
+  });
+  const duplicateSuffix = /\s*\(\d+\)$/u;
+  const primary = valid.filter((tag) => !duplicateSuffix.test(tag.name.trim()));
+  const secondary = valid.filter((tag) => duplicateSuffix.test(tag.name.trim()));
+  const ordered = [...primary, ...secondary];
+  const selected = ordered.slice(0, Math.max(0, limit));
+  if (activeTagId && !selected.some((tag) => tag.id === activeTagId)) {
+    const active = valid.find((tag) => tag.id === activeTagId);
+    if (active) {
+      return [active, ...selected.slice(0, Math.max(0, limit - 1))];
+    }
+  }
+  return selected;
+}
+
+export function mangaRankTitle(rank: string | undefined): string {
+  switch (rank) {
+    case 'day':
+      return '漫画日榜';
+    case 'week':
+      return '漫画周榜';
+    case 'month':
+      return '漫画月榜';
+    case 'all':
+      return '漫画总榜';
+    default:
+      return '';
+  }
 }
 
 export type BreadcrumbItem = { name: string; path: string };

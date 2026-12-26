@@ -71,9 +71,39 @@ function validDate(value: string | Date | null | undefined): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
+const SCRAPER_JUNK_TAG_TOKENS = new Set(['add', 'remove']);
+
+export function isScraperJunkTagName(value: string | null | undefined): boolean {
+  const normalized = (value ?? '').trim().toLowerCase();
+  return !normalized || SCRAPER_JUNK_TAG_TOKENS.has(normalized);
+}
+
+function encodeRfc3986Part(part: string): string {
+  return part.replace(/[\[\]|^`{}]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/**
+ * Normalize an absolute http(s) media URL into a strict RFC 3986 / xsd:anyURI string.
+ * Raw spaces, CJK/Japanese characters, unencoded `#` in directory names, stray `%`, and
+ * brackets/pipes are percent-encoded without double-encoding already-escaped sequences.
+ */
+export function normalizeHttpImageUrl(value: string | null | undefined): string | undefined {
+  const raw = (value ?? '').trim();
+  if (!/^https?:\/\//i.test(raw)) return undefined;
+  try {
+    const prepared = raw.replace(/%(?![0-9A-Fa-f]{2})/g, '%25').replaceAll('#', '%23');
+    const url = new URL(prepared);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+    const auth = url.username ? `${url.username}${url.password ? `:${url.password}` : ''}@` : '';
+    return `${url.protocol}//${auth}${url.host}${encodeRfc3986Part(url.pathname)}${encodeRfc3986Part(url.search)}`;
+  } catch {
+    return undefined;
+  }
+}
+
 function httpImage(value: string | null | undefined): string[] {
-  const url = (value ?? '').trim();
-  return /^https?:\/\//i.test(url) ? [url] : [];
+  const normalized = normalizeHttpImageUrl(value);
+  return normalized ? [normalized] : [];
 }
 
 function latest(dates: readonly (Date | undefined)[]): Date | undefined {
@@ -131,12 +161,14 @@ export function buildMangaSitemap(baseUrl: string, mangas: readonly SitemapManga
 
 export function buildTagSitemap(baseUrl: string, tags: readonly SitemapTag[]): SitemapUrl[] {
   const base = normalizeSitemapBaseUrl(baseUrl);
-  return tags.map((tag) => ({
-    // Single query param keeps the XML loc free of raw `&`.
-    url: `${base}/browse?tag=${tag.id}`,
-    changeFrequency: 'weekly',
-    priority: 0.6,
-  }));
+  return tags
+    .filter((tag) => !isScraperJunkTagName(tag.name))
+    .map((tag) => ({
+      // Single query param keeps the XML loc free of raw `&`.
+      url: `${base}/browse?tag=${tag.id}`,
+      changeFrequency: 'weekly',
+      priority: 0.6,
+    }));
 }
 
 export function buildMangaTagSitemap(baseUrl: string, tags: readonly string[]): SitemapUrl[] {
@@ -145,7 +177,7 @@ export function buildMangaTagSitemap(baseUrl: string, tags: readonly string[]): 
   const entries: SitemapUrl[] = [];
   for (const raw of tags) {
     const tag = raw.trim();
-    if (!tag || seen.has(tag)) continue;
+    if (!tag || isScraperJunkTagName(tag) || seen.has(tag)) continue;
     seen.add(tag);
     entries.push({
       url: `${base}/manga?tag=${encodeURIComponent(tag)}`,

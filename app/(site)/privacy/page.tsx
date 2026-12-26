@@ -1,11 +1,26 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { pageSocialMetadata } from '@/lib/seo';
+import { getSiteSeo } from '@/lib/server/site-metadata';
 
-export const metadata: Metadata = {
-  title: '隐私说明',
-  description: '本站如何处理账号、观看进度与收藏数据。',
-  alternates: { canonical: '/privacy' },
-};
+const PAGE_TITLE = '隐私说明';
+const PAGE_DESCRIPTION = '本站如何处理账号、观看进度与收藏数据。';
+
+export async function generateMetadata(): Promise<Metadata> {
+  const seo = await getSiteSeo().catch(() => ({ title: 'AnimeStream', subtitle: '里番与漫画' }));
+  return {
+    title: PAGE_TITLE,
+    description: PAGE_DESCRIPTION,
+    alternates: { canonical: '/privacy' },
+    ...pageSocialMetadata({
+      title: PAGE_TITLE,
+      siteName: seo.title || 'AnimeStream',
+      siteSubtitle: seo.subtitle,
+      description: PAGE_DESCRIPTION,
+      url: '/privacy',
+    }),
+  };
+}
 
 export default function PrivacyPage() {
   return (
