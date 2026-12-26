@@ -11,7 +11,7 @@ HTTPS 反向代理和主机升级均由操作者或外部平台负责。GitHub A
 
 | 组件 | 当前责任 |
 |------|----------|
-| Docker workflow | 构建并推送 App 镜像与标签 |
+| Docker workflow | 先执行 `verify` 质量与边界门禁（`lint`、`typecheck`、`test`、`check:legacy`、`check:boundaries`），通过后再构建并推送 App 镜像与标签 |
 | Android workflow | 检查并构建 APK；正式签名的 `main` 构建自动创建 GitHub Release（最新一个为 Latest），并只保留最新八个 |
 | Compose | 启动一个 `app` 服务并检查进程存活 |
 | 操作者 | 选择镜像、准备环境、审核/执行迁移、seed、反代、烟测、升级与回滚 |
@@ -101,9 +101,12 @@ App 容器不会运行 SQL migration runner，也不会记录迁移版本。对�
 - `0018-manga-reading-progress.sql`
 - `0019-library-pagination-indexes.sql`
 
-目标版本包含真实里番播放量时，还必须包含：
+目标版本包含真实里番播放量与待验证注册流程时，还必须包含：
 
 - `0020-anime-views.sql`
+- `0021-pending-registrations.sql`
+
+`0021-pending-registrations.sql` 创建 `pending_registrations` 表，用于存储验证码阶段的待注册申请与跨实例 120 秒重发冷却时间戳。与漫画进度或播放计数不同，**`pending_registrations` 没有任何运行时懒建表兜底**：遗漏该迁移会导致所有前台注册请求直接报错 500。
 
 `0019` 会在每条 DDL 前检查索引，可在部分完成后重试，但仍可能影响大表。历史
 `0010-0013` 可能留下当前 App 不读写的 works 表；不要因为编号连续就盲目重放或删除。
@@ -129,18 +132,18 @@ App 容器不会运行 SQL migration runner，也不会记录迁移版本。对�
 
 ## 5. 选择镜像
 
-两个 Compose 清单的真实默认值都是：
+两个 Compose 清单自身的未设置 fallback 都是：
 
 ```text
 IMAGE_TAG=manga
 PULL_POLICY=never
 ```
 
-这组默认值面向本地已构建镜像，不会默认拉取 `latest`。
+注意 `deploy/.env.example` 模板面向远端拉取部署，默认包含 `PULL_POLICY=always`（与 `IMAGE_TAG=manga`）。因此本地构建主机复制模板后，必须在 `deploy/.env` 中显式把 `PULL_POLICY` 设为 `never`，避免后续执行 `docker compose up -d` 时改为从镜像仓库拉取。
 
 ### 路径 A：本地构建
 
-在仓库根目录：
+在仓库根目录（将 `APP_IMAGE` 设为与 `deploy/.env` 一致的 `owner/name`）：
 
 ```bash
 docker build -t "$APP_IMAGE:manga" .

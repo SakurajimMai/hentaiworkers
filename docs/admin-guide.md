@@ -126,7 +126,7 @@ npm run seed:admin
 管理员可以创建用户、修改 `admin` / `user` 角色、启停账号、重置密码和删除普通用户。删除需要确认，会在同一事务中清理其收藏、片单、观看/阅读进度、事件和验证/重置凭据。管理员账号不可通过删除入口删除。
 执行角色或启停修改前，应确认不会停用最后一个可用管理员。
 
-前台账号能力包括邮箱注册、验证、密码找回、收藏和观看/阅读进度。邮箱验证与找回
+前台账号能力包括邮箱注册、验证、密码找回、收藏和观看/阅读进度；`/login` 支持使用注册邮箱或后台创建的用户名登录。邮箱验证与找回
 密码依赖 SMTP。用户前台只看到统一结果；真正的发信状态应在
 `/admin/account` 和 `/admin/settings` 检查。
 
@@ -187,7 +187,7 @@ ABI 选择见 [移动端文档](./mobile.md)。
 ### 播放器与广告
 
 - ArtPlayer 主题和右键菜单。
-- 片头广告与暂停广告。
+- 片头广告与暂停广告：视频 URL 支持直连视频（如 MP4/HLS，网页与 Android App 共用）以及 **HTTPS VAST XML 标签地址**（仅网页端 ArtPlayer 解析播放、展示跳过倒计时并上报追踪；公开接口 `GET /api/ads` 会自动把 VAST 槽位过滤为 `{ enabled: false, videoUrl: "" }`，防止 Android 客户端把 XML 当成普通视频文件请求）。
 - 首页/目录信息流卡片。
 - 漫画阅读页顶部和底部广告位。公开配置中的 `middle` 兼容字段当前固定禁用，后台不提供中部广告设置。
 - 页面横幅（首页幻灯片下方、播放页播放器下方 / App 作品详情页、漫画详情页）、Smartlink 兜底跳转与网页端全站脚本广告（Social Bar / Popunder）。
@@ -212,7 +212,7 @@ ABI 选择见 [移动端文档](./mobile.md)。
 #### 全站脚本广告（仅网页端）
 
 - 支持 **Social Bar** 和 **Popunder** 两个独立开关与代码输入框。
-- 加载于全站前台页面（含漫画阅读页）；`/admin`、`/login`、`/register`、`/forgot-password`、`/reset-password` 与 `/verify-email` 页面不会加载。
+- 加载于全站前台页面（含漫画阅读页）；`/admin`、`/account`、`/login`、`/register`、`/forgot-password`、`/reset-password` 与 `/verify-email` 页面不会加载。
 - 通过客户端 `createContextualFragment` 注入顶层文档；仅支持标准异步 `<script>` 标签，不支持依赖 `document.write` 的旧式脚本。仅网页端生效。
 
 #### 横幅广告（网页与 Android App 新版本）

@@ -105,9 +105,9 @@ GET /api/ads
 {
   "feedSlots": [],
   "reader": {
-    "top": { "enabled": false, "html": "", "interval": 5 },
-    "middle": { "enabled": false, "html": "", "interval": 5 },
-    "bottom": { "enabled": false, "html": "", "interval": 5 }
+    "top": { "enabled": false, "html": "", "interval": 5, "floating": false },
+    "middle": { "enabled": false, "html": "", "interval": 5, "floating": false },
+    "bottom": { "enabled": false, "html": "", "interval": 5, "floating": false }
   },
   "player": {
     "preRollAd": {
@@ -143,12 +143,12 @@ GET /api/ads
 `banners.{home,watch,manga}` 分别对应首页、播放/作品详情页、漫画详情页横幅；若只配置了一端代码，服务端会自动共用。
 `desktopWidth`/`desktopHeight`/`mobileWidth`/`mobileHeight` 已在服务端根据 `atOptions` 或标签宽高推断好，客户端无需解析 HTML；Android 端按 `768dp` 断点择一展示。
 `smartlinkUrl` 为已启用的 Smartlink 直链（未启用时为空串），且 Smartlink 对 `feedSlots` 空白招租卡 `href` 与播放器空 `clickUrl` 的兜底已在服务端应用（旧版本 APK 同样受益）。全站脚本（Social Bar / Popunder）仅在网页端使用，不通过本接口下发。
+后台播放器片头/暂停广告的 `videoUrl` 若配置为网页端专用的 HTTPS VAST XML 标签地址（如 `*.xml` 或带 `vast` 路径/参数的联盟请求），`GET /api/ads` 会将该槽位降级为 `{ "enabled": false, "videoUrl": "" }`，避免 Android 等外部客户端把 VAST XML 当作普通视频流播放；网页播放页在服务端渲染时直接读取完整 VAST 配置。
 
 `feedSlots[]` 和 `reader.top` / `reader.bottom` 还支持可选的 `width`、`height`，
 单位为创意的 CSS 像素。管理员留「自动」但 HTML 含 `atOptions`、`<iframe width height>` 或
 `<img width height>` 时，公开接口已经把推断出的像素填入这两个字段，客户端不需要再解析 HTML。
-两者均大于 `0` 时按原始比例展示：`card` 在 2:3 海报格内完整居中显示（不裁切），`banner` 等比缩放到
-所占列宽，阅读页广告缩小到可用宽度；例如 `"width": 300, "height": 250`。宽度上限 `1920`、高度上限 `600`。
+两者均大于 `0` 时按原始比例展示：信息流卡片在 2:3 海报格内完整居中显示（不裁切），阅读页广告等比缩小到可用宽度；例如 `"width": 300, "height": 250`。宽度上限 `1920`、高度上限 `600`。
 缺省或任一值为 `0` 时采用自动尺寸，自动高度同样不超过 `600`。旧客户端可忽略新增字段。
 
 `reader.bottom.floating` 为 `true` 表示这是自行定位的悬浮单元：客户端在阅读期间把它固定在屏幕
@@ -269,8 +269,9 @@ GET /api/mangas/example-slug/chapters/1
 ```
 
 路径中的 `id` 优先按已发布漫画 slug 解析，也兼容纯数字数据库 ID。详情返回作品字段与
-`chapters` 摘要。章节响应包含 `manga` 和 `chapter`，
-`chapter.pages` 为 `{ index, imageUrl }` 数组。成功读取章节也会记录一次用于榜单的去重
+`chapters` 摘要。章节响应包含 `manga`、`chapter` 以及布尔字段 `directImages`：
+`chapter.pages` 为 `{ index, imageUrl }` 数组；`directImages` 对应后台「阅读页直连图床」开关
+（`true` 时客户端仅在滚到该页时按原图 `imageUrl` 直连加载，不执行分阶段准入或后续页预取；旧服务端缺省时视为 `false`）。成功读取章节也会记录一次用于榜单的去重
 浏览。栏目关闭、作品未发布或资源不存在时返回 `404`。
 
 ## 6. Android 更新清单
@@ -378,7 +379,7 @@ Content-Type: application/json
 | `201` | 漫画发布创建成功 |
 | `400` | 参数或请求体无效 |
 | `401` / `403` | 会话或发布凭据无效 |
-| `404` | 资源不存在或漫画栏目关闭 |
+| `404` | 资源不存在、漫画栏目关闭或 `ANDROID_UPDATE_REPOSITORY` 未配置 |
 | `429` | 登录或其他受保护操作触发限流 |
 | `500` | 服务端或数据库异常 |
 | `502` | Android 更新上游不可用且无缓存 |

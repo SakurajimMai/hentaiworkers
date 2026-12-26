@@ -95,7 +95,7 @@ curl -fsS "$ANIMESTREAM_ORIGIN/api/mangas/17"
 curl -fsS "$ANIMESTREAM_ORIGIN/api/mangas/17/chapters/1"
 ```
 
-读取章节会记录一次用于榜单的去重浏览。漫画栏目关闭时，漫画接口返回 `404` 和
+读取章节返回 `manga`、`chapter`（含页面 `imageUrl` 列表）与 `directImages`（是否启用直连按需加载、关闭预取），并记录一次用于榜单的去重浏览。漫画栏目关闭时，漫画接口返回 `404` 和
 `{"error":"Manga disabled"}`。
 
 ## 5. 广告与 Android 更新清单
@@ -105,15 +105,13 @@ curl -fsS "$ANIMESTREAM_ORIGIN/api/ads"
 curl -fsS "$ANIMESTREAM_ORIGIN/api/android/update"
 ```
 
-广告响应只包含公开投放配置，不包含后台秘密。Android 更新接口从固定 GitHub Releases
-仓库选择数值最大的完整 `build-N`，正常响应始终包含四种 ABI split、universal APK 与
-`SHA256SUMS`。冷缓存且 GitHub 元数据不可用时返回 `502`。
+广告响应只包含公开投放配置，不包含后台秘密与网页端全站脚本，且网页端专用的 HTTPS VAST XML 播放器广告在 `GET /api/ads` 中会被重写为禁用空串。Android 更新接口从环境变量 `ANDROID_UPDATE_REPOSITORY` 指定的 GitHub Releases 仓库选择数值最大的完整 `build-N`（未配置该变量时返回 `404 {"error":"Android updates are not configured"}`，可通过 `/api/health` 的 `features.androidUpdates` 检查），正常 `200` 响应始终包含四种 ABI split、universal APK 与 `SHA256SUMS`。冷缓存且 GitHub 元数据不可用时返回 `502`。
 
 ## 6. 分页、缓存与错误
 
 - 始终读取响应中的 `pagination.totalPages`，不要根据本页数组长度推断是否还有下一页。
 - 尊重响应的 `Cache-Control`；目录、标签与广告允许共享缓存，账号数据不属于本教程范围。
-- `404` 可能表示资源不存在或漫画栏目关闭；`500` 表示服务端/数据库错误；更新清单还可能
+- `404` 可能表示资源不存在、漫画栏目关闭或 `ANDROID_UPDATE_REPOSITORY` 未配置；`500` 表示服务端/数据库错误；更新清单还可能
   返回 `502`。
 - 不要把服务端返回的 `error` 文本直接展示给终端用户或写入公开日志，其中可能含诊断细节。
 

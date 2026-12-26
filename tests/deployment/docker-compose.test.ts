@@ -215,9 +215,34 @@ test('mobile is a native Kotlin application without a JavaScript runtime', () =>
   assert.doesNotMatch(appGradle, /react-native|expo|hermes|metro/i);
 });
 
-test('Docker Hub workflow publishes only the application image', () => {
+test('Docker Hub workflow verifies quality gates before publishing only the application image', () => {
   const workflow = readFileSync(join(root, '.github/workflows/docker-publish.yml'), 'utf8');
+  const parsed = parse(workflow) as {
+    jobs: {
+      verify?: {
+        steps: Array<{ name?: string; run?: string }>;
+      };
+      publish: {
+        needs?: string | string[];
+      };
+    };
+  };
+  const verifyCommands = (parsed.jobs.verify?.steps ?? [])
+    .map((step) => step.run?.trim())
+    .filter(Boolean);
 
+  assert.ok(parsed.jobs.verify, 'Docker workflow must gate image publish on verify job');
+  for (const command of [
+    'npm ci',
+    'npm run lint',
+    'npm run typecheck',
+    'npm run test',
+    'npm run check:legacy',
+    'npm run check:boundaries',
+  ]) {
+    assert.equal(verifyCommands.includes(command), true, `verify job must run ${command}`);
+  }
+  assert.equal(parsed.jobs.publish.needs, 'verify');
   assert.match(workflow, /APP_IMAGE: \$\{\{ vars\.APP_IMAGE \}\}/);
   assert.match(workflow, /name: Validate image configuration/);
   assert.match(workflow, /ANDROID_UPDATE_REPOSITORY=\$\{\{ github\.repository \}\}/, 'the image defaults to the repository that built it, like the APK');
@@ -276,7 +301,7 @@ test('trusted workflows retain only the latest five repository Actions runs', ()
     },
     {
       path: '.github/workflows/docker-publish.yml',
-      needs: 'publish',
+      needs: ['publish', 'retain-images'],
     },
   ] as const;
   const cleanupScripts: string[] = [];
@@ -364,6 +389,10 @@ test('deployment files keep secrets outside the image', () => {
 
   assert.match(dockerIgnore, /^\.env$/m);
   assert.match(dockerIgnore, /^\.env\.\*$/m);
+  assert.match(dockerIgnore, /^\*\*\/\.env$/m);
+  assert.match(dockerIgnore, /^\*\*\/\.env\.\*$/m);
+  assert.match(dockerIgnore, /^!\*\*\/\.env\.example$/m);
+  assert.match(dockerIgnore, /^deploy$/m);
   assert.match(gitIgnore, /^\.env\*$/m);
   assert.match(gitIgnore, /^!\.env\.example$/m);
 });

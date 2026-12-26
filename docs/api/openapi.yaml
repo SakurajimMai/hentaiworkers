@@ -7,7 +7,7 @@ info:
 
     - 无需鉴权
     - 目录数据源：远程 MySQL（经 Next.js Route Handlers）
-    - Android 更新清单来自固定 GitHub Releases 仓库，不访问数据库
+    - Android 更新清单来自环境变量 `ANDROID_UPDATE_REPOSITORY` 指定的 GitHub Releases 仓库，不访问数据库；未配置时返回 404
     - 里番列表默认仅返回上架作品（`is_active = 1` 或 `NULL`）
     - 里番详情按 id 直查，当前不使用 `is_active` 作为访问控制
     - 漫画接口仅返回已发布作品；栏目关闭时返回 404
@@ -90,8 +90,11 @@ paths:
       tags: [Ads]
       summary: Public ad placements
       description: |
-        Enabled feed slots plus reader / player ads from admin system settings.
-        Used by the website (including mobile browsers) and the Android app.
+        Enabled feed slots, reader ads, player ads, responsive page banners, and
+        Smartlink URL from admin system settings. Omits web-only global scripts
+        (`socialBar` / `popunder`) and rewrites web-only HTTPS VAST XML player
+        slots to `{ enabled: false, videoUrl: "" }` so native/API consumers do
+        not treat VAST tags as direct media files.
       operationId: getPublicAds
       responses:
         "200":
@@ -111,9 +114,11 @@ paths:
       tags: [Android]
       summary: Latest verified Android release
       description: |
-        Returns the largest complete `build-N` release from the fixed public GitHub
-        repository. Drafts, non-main targets, incomplete assets, untrusted download
-        paths, empty files, and assets without a SHA-256 digest are ignored.
+        Returns the largest complete `build-N` release from the public GitHub
+        repository configured by `ANDROID_UPDATE_REPOSITORY` (baked by CI images
+        and inspectable via `GET /api/health` `features.androidUpdates`). Drafts,
+        non-main targets, incomplete assets, untrusted download paths, empty
+        files, and assets without a SHA-256 digest are ignored.
       operationId: getAndroidUpdate
       responses:
         "200":
@@ -125,6 +130,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AndroidUpdateManifest"
+        "404":
+          description: Android updates are not configured (`ANDROID_UPDATE_REPOSITORY` unset or invalid)
+          headers:
+            Cache-Control:
+              description: Unconfigured responses are not cached
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "502":
           description: No cached manifest and GitHub metadata is unavailable or invalid
           content:
@@ -493,7 +510,7 @@ components:
           minimum: 0
           maximum: 600
           default: 0
-          description: Creative height in CSS pixels. Fixed cards are letterboxed inside the 2:3 poster cell without cropping; fixed banners scale proportionally to the spanned columns.
+          description: Creative height in CSS pixels. Fixed cards are letterboxed inside the 2:3 poster cell without cropping.
         enabled:
           type: boolean
         name:
@@ -547,6 +564,10 @@ components:
           type: boolean
         videoUrl:
           type: string
+          description: >-
+            Direct HTTP(S) media URL for pre-roll video ads. Web-only HTTPS VAST
+            XML tag URLs are stripped by `GET /api/ads` (`enabled: false`,
+            `videoUrl: ""`), while Web SSR consumes VAST tags directly.
         imageUrl:
           type: string
         html:
@@ -572,6 +593,10 @@ components:
           type: boolean
         videoUrl:
           type: string
+          description: >-
+            Direct HTTP(S) media URL for pause video ads. Web-only HTTPS VAST
+            XML tag URLs are stripped by `GET /api/ads` (`enabled: false`,
+            `videoUrl: ""`).
         imageUrl:
           type: string
         html:

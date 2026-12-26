@@ -41,8 +41,8 @@ Browser / Native Kotlin Android
 
 | 环节 | 自动化负责 | 操作者负责 |
 |------|------------|------------|
-| App 镜像 | GitHub Actions 构建并推送 Docker Hub 标签 | 选择目标标签、迁移、拉取、替换、烟测与回滚 |
-| Android APK | Actions 检查、构建、签名校验并生成五种 APK | 验收正式 Artifact，手动授权发布 Release |
+| App 镜像 | GitHub Actions 先执行 `verify` 质量与边界门禁，通过后构建并推送 Docker Hub 标签（保留最新八个 SHA 标签） | 选择目标标签、迁移、拉取、替换、烟测与回滚 |
+| Android APK | Actions 检查、构建、签名校验并生成五种 APK；`main` 正式签名构建自动发布 `build-N` GitHub Release（最新标为 Latest，保留最新八个） | 验收正式 Release APK，按需配置前台下载入口 |
 | 数据库 | 仓库提供基线和增量 SQL | 备份、审核、按序执行、记录与恢复 |
 | HTTPS | 无自动生产部署 | 配置反向代理、证书、转发头与公网边界 |
 
@@ -71,7 +71,7 @@ Action 只做协议、鉴权与用例调用。但“所有页面都不直接访�
 | 里番播放统计 | `anime_view_days`、`anime_view_dedup`（`animes.view_count` 为同源计数列） |
 | 用户、角色和会话版本 | `users` |
 | 站点、注册、邮件、广告与发布设置 | `system_settings` |
-| 邮箱验证与密码重置 | `email_verification_tokens`、`password_reset_tokens` |
+| 待验证注册、邮箱验证与密码重置 | `pending_registrations`、`email_verification_tokens`、`password_reset_tokens` |
 | 里番收藏与观看进度 | `user_lists`、`user_list_items`、`user_watch_progress`、`user_events` |
 | 漫画、章节与页面 | `mangas`、`manga_chapters`、`manga_pages` |
 | 漫画收藏、阅读进度与榜单 | `manga_favorites`、`manga_reading_progress`、`manga_view_days`、`manga_view_dedup` |
@@ -97,8 +97,8 @@ Action 只做协议、鉴权与用例调用。但“所有页面都不直接访�
 
 里番列表、漫画列表、标签和广告读取使用进程内有界 stale-while-revalidate 缓存；成功值短暂
 复用，数据库短时失败时可返回最近成功值。详情、章节、身份、收藏、历史、进度和管理读取不
-使用这套公共缓存。Android 更新清单有独立、时长不同的单键缓存，数据来自固定 GitHub
-Releases 仓库。
+使用这套公共缓存。Android 更新清单有独立、时长不同的单键缓存，数据来自环境变量 `ANDROID_UPDATE_REPOSITORY` 指定的 GitHub
+Releases 仓库（未配置时返回 404）。
 
 主站消费目录中配置的媒体 URL，不代理任何图片或视频：网站与 APK 都按原地址直连媒体主机。
 

@@ -8,7 +8,7 @@
 
 ## 当前默认值
 
-`deploy/docker-compose.yml` 的实际默认值是：
+`deploy/docker-compose.yml` 清单自身的未覆盖 fallback 是：
 
 ```text
 IMAGE_TAG=manga
@@ -16,22 +16,23 @@ PULL_POLICY=never
 APP_HOST_BIND=127.0.0.1
 ```
 
-Compose 自身的 `APP_PORT` fallback 是 `3000`；复制本目录模板后，
-`deploy/.env` 把它设置为 `13000`。默认 `manga + never` 面向本地已构建镜像，
-不会自动拉取 `latest`。
+Compose 自身的 `APP_PORT` fallback 是 `3000`；复制本目录 `.env.example` 模板后，
+`deploy/.env` 会把 `APP_PORT` 设为 `13000`，并把 `PULL_POLICY` 设为 `always`（面向远端拉取）。
+若采用本地构建镜像，请务必在 `deploy/.env` 中将 `PULL_POLICY` 显式改回 `never`。
 
 ## 发布前提
 
 - 数据库已经由操作者创建、备份并迁移到目标 schema。
 - 不直接执行尚未完成空库双引擎验证的 baseline。
-- 已检查目标版本所有待应用迁移；漫画能力位于 `0014-0019`，其中包括
-  `0018-manga-reading-progress.sql` 和 `0019-library-pagination-indexes.sql`。
+- 已检查目标版本所有待应用迁移：漫画与书架分页位于 `0014-0019`（含
+  `0018-manga-reading-progress.sql`、`0019-library-pagination-indexes.sql`），真实里番播放计数位于
+  `0020-anime-views.sql`，六位验证码注册位于必选迁移 `0021-pending-registrations.sql`（无运行时建表兜底，缺失会导致注册 500）。
 - 数据库可由系统信任链验证。官方 Compose/镜像当前没有挂载私有 CA 文件；
   仅设置 `DATABASE_TLS_CA_FILE` 不可用。
 - 已准备 HTTPS 反向代理和与真实域名一致的 `SITE_URL`。
 
-Compose 不运行 migration runner 或管理员 seed。漫画榜单与漫画进度路径当前仍可能
-懒执行 `CREATE TABLE IF NOT EXISTS`；这不能替代受控迁移。
+Compose 不运行 migration runner 或管理员 seed。漫画榜单、漫画进度与里番播放统计路径当前仍可能
+懒执行 `CREATE TABLE IF NOT EXISTS`（涉及 `manga_view_days`、`manga_view_dedup`、`manga_reading_progress`、`anime_view_days`、`anime_view_dedup`）；这不能替代受控迁移，也不会创建 `pending_registrations` 等其他核心表。
 
 ## 准备环境
 
@@ -48,10 +49,10 @@ chmod 600 .env
 
 ## 路径 A：本地构建镜像
 
-在本目录执行：
+在本目录按 `.env` 中的 `APP_IMAGE` 构建（并在 `.env` 中保持 `IMAGE_TAG=manga` 与 `PULL_POLICY=never`）：
 
 ```bash
-docker build -t sakurajiamai/hentaiworkers-app:manga ..
+docker build -t "$APP_IMAGE:manga" ..
 IMAGE_TAG=manga PULL_POLICY=never docker compose up -d
 ```
 

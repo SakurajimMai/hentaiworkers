@@ -88,20 +88,20 @@ APK 更新是应用启动后的非阻塞检查与弹窗，不是通知推送、�
 ## Docker
 
 根目录与 `deploy/` 的 Compose 清单都只启动 App。镜像名来自 `.env` 中的 `APP_IMAGE`
-（`owner/name`），tag 与拉取策略必须显式选择；清单自身的 fallback 是本地 `manga` tag 和
-`pull_policy: never`。APK 发布仓库通过 `ANDROID_UPDATE_REPOSITORY` 配置（GitHub Actions 构建的
+（`owner/name`），tag 与拉取策略必须显式选择；清单自身的未覆盖 fallback 是本地 `manga` tag 和
+`pull_policy: never`，而 `deploy/.env.example` 模板默认设置 `PULL_POLICY=always`（本地构建主机需在 `deploy/.env` 改回 `PULL_POLICY=never`）。APK 发布仓库通过 `ANDROID_UPDATE_REPOSITORY` 配置（GitHub Actions 构建的
 镜像已把构建仓库烘焙为默认值，`.env` 只在需要覆盖时填写）。源码中不含任何站点专属地址，
 `/api/health` 的 `features` 可确认生效情况。
 
 ```bash
 cp deploy/.env.example deploy/.env
 cd deploy
-IMAGE_TAG=latest PULL_POLICY=always docker compose pull app
-IMAGE_TAG=latest PULL_POLICY=always docker compose up -d
+IMAGE_TAG=<verified-commit-sha> PULL_POLICY=always docker compose pull app
+IMAGE_TAG=<verified-commit-sha> PULL_POLICY=always docker compose up -d --no-build
 ```
 
-复制环境模板后默认绑定 `127.0.0.1:13000`。Compose 不迁移数据库、不创建管理员，也不
-配置 HTTPS 反向代理。生产环境应优先固定已验证的不可变镜像标签，并按
+复制环境模板后默认绑定 `127.0.0.1:13000`。Compose 不迁移数据库（包括必选迁移 `0021-pending-registrations.sql`）、不创建管理员，也不
+配置 HTTPS 反向代理。生产环境应固定已验证的不可变 commit SHA 或语义化镜像标签（不要把可移动的 `latest` 当作回滚标识），并按
 [部署指南](./docs/deployment.md) 完成迁移审核、烟测与回滚准备。
 
 ## 目录

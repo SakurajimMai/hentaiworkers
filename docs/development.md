@@ -63,6 +63,8 @@ console.log('APP_ENCRYPTION_CURRENT_KEY_ID=primary');
 - `drizzle/migrations/0010-0013`：已发布的历史兼容迁移；主站不读写其 works 表。
 - `drizzle/migrations/0014-0019`：漫画表、元数据、收藏、榜单、阅读进度和
   收藏/历史分页索引。
+- `drizzle/migrations/0020-anime-views.sql`：真实里番播放统计日表与去重表，并清空爬虫随机播放量种子。
+- `drizzle/migrations/0021-pending-registrations.sql`：必选的待验证注册申请与跨实例 120 秒重发冷却表 `pending_registrations`（无运行时懒建表兜底）。
 
 仓库当前没有自动 migration runner，Drizzle journal 也不记录这些 SQL 的应用状态。
 `npm run db:push` 会主动失败，防止未经审核直接修改数据库。
@@ -93,6 +95,7 @@ console.log('APP_ENCRYPTION_CURRENT_KEY_ID=primary');
 `0020-anime-views.sql` 创建里番播放统计表 `anime_view_days` 与 `anime_view_dedup`，并执行
 `UPDATE animes SET view_count = 0` 清除爬虫随机种子；执行后 `sort=popular` 排序会立即改变，
 应用本身不会执行这条语句。
+`0021-pending-registrations.sql` 创建 `pending_registrations` 表，保存邮箱六位验证码通过前的待注册记录与发送冷却时间；应用运行时**不会**自动创建该表，开发库和生产库若缺少该表会导致注册失败（HTTP 500）。
 
 `npm run db:baseline` 是从指定数据库重新导出固定核心表结构的维护工具，不会应用
 schema，也不能替代迁移。需要查看数据库时可以运行 `npm run db:studio`。
@@ -156,9 +159,11 @@ unset ADMIN_BOOTSTRAP_USER ADMIN_BOOTSTRAP_PASSWORD
 | `npm run lint` | ESLint，禁止 warning |
 | `npm run typecheck` | TypeScript 静态类型检查 |
 | `npm run test` | 运行全部 TypeScript 测试 |
+| `npm run test:reader:browser` | 验证漫画连续阅读器首图优先、方向预取、页码恢复与浮动广告布局 |
 | `npm run test:ads:browser` | 验证 HTML 广告脚本执行、横幅尺寸与隔离 |
 | `npm run test:meta:browser` | 验证全局 Meta 服务端输出、导入与手机/桌面布局 |
 | `npm run test:admin:browser` | 验证后台顶栏在 320–1920px（含缩放折算宽度）单行不换行、不越界 |
+| `npm run test:dialogs:browser` | 验证确认弹窗与表单校验取消、焦点恢复、单次提交及窄屏布局 |
 | `npm run test:auth:browser` | 验证注册验证码重发倒计时与待验证状态 |
 | `npm run check:legacy` | 阻止旧 Web/SQLite 栈回流 |
 | `npm run check:boundaries` | 验证仓库和部署保持 App-only |

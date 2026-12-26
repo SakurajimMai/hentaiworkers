@@ -82,20 +82,20 @@ PULL_POLICY=always
 
 ### 本地构建镜像
 
-在仓库根目录构建：
+在仓库根目录使用 `deploy/.env` 中配置的 `APP_IMAGE` 构建：
 
 ```bash
-docker build -t sakurajiamai/hentaiworkers-app:manga .
+docker build -t "$APP_IMAGE:manga" .
 ```
 
-在 `deploy/.env` 设置：
+在 `deploy/.env` 显式写入（注意 `deploy/.env.example` 模板默认带 `PULL_POLICY=always`，本地构建主机必须将其改为 `never`，否则后续 `docker compose up -d` 会尝试从远端仓库拉取）：
 
 ```dotenv
 IMAGE_TAG=manga
 PULL_POLICY=never
 ```
 
-Compose 的原始默认值就是 `manga + never`。它不会默认拉取 `latest`。
+Compose 清单自身的未覆盖 fallback 是 `manga + never`，不会默认拉取 `latest`。
 
 ## 3. 验证 Compose 解析结果
 
@@ -114,10 +114,12 @@ docker compose config --images
 不要在本步骤盲目执行整个迁移目录。先由数据库负责人检查当前状态，再只执行已经审核且
 确认待应用的 SQL。
 
-目标版本使用漫画阅读进度和收藏/历史分页时，迁移清单应包含：
+目标版本使用漫画阅读进度、收藏/历史分页、真实里番播放统计以及六位邮箱验证码待验证注册时，迁移清单应包含：
 
 - `drizzle/migrations/0018-manga-reading-progress.sql`
 - `drizzle/migrations/0019-library-pagination-indexes.sql`
+- `drizzle/migrations/0020-anime-views.sql`
+- `drizzle/migrations/0021-pending-registrations.sql`（**必选**：`pending_registrations` 表没有任何运行时 `CREATE TABLE IF NOT EXISTS` 兜底，缺失会导致公开注册报错 500）
 
 可以在受控数据库客户端中用以下只读 SQL 核对关键表和索引：
 
@@ -131,6 +133,7 @@ WHERE table_schema = DATABASE()
     'anime_tags',
     'users',
     'system_settings',
+    'pending_registrations',
     'mangas',
     'manga_chapters',
     'manga_pages',
@@ -172,7 +175,7 @@ docker compose pull app
 本地 `manga` 镜像：
 
 ```bash
-docker image inspect sakurajiamai/hentaiworkers-app:manga >/dev/null
+docker image inspect "$APP_IMAGE:manga" >/dev/null
 ```
 
 如果远端 pull 被跳过，检查 `deploy/.env` 中是否仍为
