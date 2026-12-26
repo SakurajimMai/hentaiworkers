@@ -30,10 +30,49 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import de.ixacg.animestream.core.media.MediaUrlNormalizer
 import java.util.UUID
 import kotlin.math.roundToInt
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+
+internal sealed interface HtmlAdNavigationDecision {
+    data object AllowInWebView : HtmlAdNavigationDecision
+
+    data object Block : HtmlAdNavigationDecision
+
+    data class OpenExternal(val url: String) : HtmlAdNavigationDecision
+}
+
+internal fun decideHtmlAdNavigation(
+    rawUrl: String?,
+    isForMainFrame: Boolean,
+    hasGesture: Boolean,
+    frameUrl: String = "${MediaUrlNormalizer.origin}/ads/html",
+): HtmlAdNavigationDecision {
+    val candidate = rawUrl?.trim().orEmpty()
+    if (candidate.isEmpty()) return HtmlAdNavigationDecision.Block
+    if (candidate.startsWith("about:", ignoreCase = true)) {
+        return HtmlAdNavigationDecision.AllowInWebView
+    }
+    val httpUrl = candidate.toHttpUrlOrNull() ?: return HtmlAdNavigationDecision.Block
+    val canonicalWithoutFragment = httpUrl.newBuilder().fragment(null).build().toString()
+    val canonicalFrameUrl = frameUrl.trim().toHttpUrlOrNull()?.newBuilder()?.fragment(null)?.build()?.toString()
+    if (canonicalFrameUrl != null && canonicalWithoutFragment == canonicalFrameUrl) {
+        return HtmlAdNavigationDecision.Block
+    }
+    if (hasGesture) {
+        return HtmlAdNavigationDecision.OpenExternal(httpUrl.toString())
+    }
+    return if (isForMainFrame) {
+        HtmlAdNavigationDecision.Block
+    } else {
+        HtmlAdNavigationDecision.AllowInWebView
+    }
+}
 
 private class HtmlAdSizeBridge(
     private val allowZero: Boolean,
@@ -62,17 +101,25 @@ fun HtmlAd(
     // The creative pins itself to the viewport (悬浮): follow the area it covers, 0 once closed.
     floating: Boolean = false,
     onHeightChange: ((Float) -> Unit)? = null,
+    onOpenExternalUrl: ((String) -> Unit)? = null,
 ) {
     if (html.isBlank()) return
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val dimensions = if (floating) HtmlAdPolicy.Dimensions() else HtmlAdPolicy.dimensions(width, height)
     val messageId = remember(html, dark, dimensions, clickUrl, fill, floating) { UUID.randomUUID().toString() }
     val currentMessageId by rememberUpdatedState(messageId)
     val currentOnHeightChange by rememberUpdatedState(onHeightChange)
+    val currentOnOpenExternalUrl by rememberUpdatedState(
+        onOpenExternalUrl ?: { targetUrl: String ->
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))) }
+            Unit
+        },
+    )
     var webView by remember { mutableStateOf<WebView?>(null) }
     // A floating unit starts 1dp tall: it needs a laid-out viewport before it can be measured.
     val initialHeight = if (floating) 1f else 72f
-    var measuredHeight by remember { mutableFloatStateOf(initialHeight) }
+    var measuredHeight by remember(floating, messageId) { mutableFloatStateOf(initialHeight) }
     LaunchedEffect(measuredHeight) { currentOnHeightChange?.invoke(measuredHeight) }
     val runtime = remember(context) { context.assets.open("html-ad-runtime.js").bufferedReader().use { it.readText() } }
     val document =
@@ -156,31 +203,53 @@ fun HtmlAd(
                             },
                             "HtmlAdBridge",
                         )
+                        val frameUrl = "${MediaUrlNormalizer.origin}/ads/html"
                         webViewClient =
                             object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView,
                                     request: WebResourceRequest,
-                                ): Boolean {
-                                    if (!request.isForMainFrame) return false
-                                    if (!request.hasGesture()) return request.url.scheme != "about"
-                                    return openExternal(request.url)
-                                }
+                                ): Boolean =
+                                    handleNavigation(
+                                        rawUrl = request.url?.toString(),
+                                        isForMainFrame = request.isForMainFrame,
+                                        hasGesture = request.hasGesture(),
+                                    )
 
                                 @Suppress("DEPRECATION")
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView,
                                     url: String,
-                                ): Boolean = openExternal(Uri.parse(url))
+                                ): Boolean =
+                                    handleNavigation(
+                                        rawUrl = url,
+                                        isForMainFrame = true,
+                                        hasGesture = true,
+                                    )
 
-                                private fun openExternal(uri: Uri): Boolean {
-                                    if (uri.scheme !in setOf("http", "https")) return uri.scheme != "about"
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                                    return true
-                                }
+                                private fun handleNavigation(
+                                    rawUrl: String?,
+                                    isForMainFrame: Boolean,
+                                    hasGesture: Boolean,
+                                ): Boolean =
+                                    when (
+                                        val decision =
+                                            decideHtmlAdNavigation(
+                                                rawUrl = rawUrl,
+                                                isForMainFrame = isForMainFrame,
+                                                hasGesture = hasGesture,
+                                                frameUrl = frameUrl,
+                                            )
+                                    ) {
+                                        HtmlAdNavigationDecision.AllowInWebView -> false
+                                        HtmlAdNavigationDecision.Block -> true
+                                        is HtmlAdNavigationDecision.OpenExternal -> {
+                                            currentOnOpenExternalUrl(decision.url)
+                                            true
+                                        }
+                                    }
                             }
                         tag = document
-                        val frameUrl = "${MediaUrlNormalizer.origin}/ads/html"
                         loadDataWithBaseURL(frameUrl, document, "text/html", "utf-8", frameUrl)
                     }
                 },
@@ -197,10 +266,29 @@ fun HtmlAd(
     }
     DisposableEffect(Unit) {
         onDispose {
+            webView?.onPause()
             webView?.stopLoading()
             webView?.removeJavascriptInterface("HtmlAdBridge")
             webView?.destroy()
             webView = null
+        }
+    }
+    DisposableEffect(lifecycleOwner, webView) {
+        val view = webView
+        if (view != null && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            view.onPause()
+        }
+        val observer =
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> view?.onPause()
+                    Lifecycle.Event.ON_RESUME -> view?.onResume()
+                    else -> Unit
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 }

@@ -3,6 +3,7 @@ package de.ixacg.animestream.ui.navigation
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -58,6 +60,7 @@ import de.ixacg.animestream.ui.library.LoginScreen
 import de.ixacg.animestream.ui.library.RegistrationLaunchPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private data class MainDestination(
     val route: String,
@@ -119,9 +122,16 @@ fun AnimeStreamApp(
                 onDismissRequest = viewModel::snoozeUpdate,
                 title = { Text("发现新版本") },
                 text = {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${update.releaseName} 已发布。")
                         Text("将下载适合此设备的 ${update.abi} 安装包，安装时请按系统提示确认。")
+                        updateState.message?.let { errorMessage ->
+                            Text(
+                                text = errorMessage,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                 },
                 confirmButton = {
@@ -130,7 +140,11 @@ fun AnimeStreamApp(
                             val opened =
                                 openExternalUrl(context, update.apk.url) ||
                                     openExternalUrl(context, update.releasePageUrl)
-                            if (opened) viewModel.snoozeUpdate()
+                            if (opened) {
+                                viewModel.snoozeUpdate()
+                            } else {
+                                viewModel.reportUpdateLaunchFailure()
+                            }
                         },
                     ) {
                         Text("立即更新")
@@ -168,7 +182,8 @@ private fun openExternalUrl(
     url: String,
 ): Boolean =
     runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        val targetUrl = url.trim().toHttpUrlOrNull()?.toString() ?: return false
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
         true
     }.getOrDefault(false)
 

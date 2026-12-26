@@ -18,18 +18,21 @@ import de.ixacg.animestream.core.model.MangaSummary
 import de.ixacg.animestream.core.model.PublicAdsConfig
 import de.ixacg.animestream.core.model.Tag
 import de.ixacg.animestream.data.repository.AvailableUpdate
-import de.ixacg.animestream.player.PlayerUiPolicy
 import de.ixacg.animestream.data.repository.SessionState
 import de.ixacg.animestream.data.repository.UpdateCheckResult
+import de.ixacg.animestream.data.repository.UpdatePolicy
+import de.ixacg.animestream.player.PlayerUiPolicy
 import de.ixacg.animestream.reader.ReaderLogic
 import de.ixacg.animestream.reader.ReaderPreparationKey
 import de.ixacg.animestream.reader.ReaderPreparationStore
 import de.ixacg.animestream.reader.ReaderPreviewPreloader
+import de.ixacg.animestream.reader.ReaderPreviewState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,6 +72,44 @@ data class AppUpdateState(
     val available: AvailableUpdate? = null,
     val message: String? = null,
 )
+
+internal const val UPDATE_UNCONFIGURED_MESSAGE = "当前安装包未配置更新源，无法在线检查更新"
+internal const val UPDATE_CHECK_FAILED_MESSAGE = "检查更新失败，请稍后重试"
+internal const val UPDATE_OPEN_FAILED_MESSAGE = "无法打开更新下载页面，请确认设备已安装浏览器后重试"
+
+internal fun currentVersionUpdateMessage(versionCode: Int): String = "已是最新版本（Build $versionCode）"
+
+internal fun reduceUpdateCheckResult(
+    previous: AppUpdateState,
+    result: UpdateCheckResult,
+    force: Boolean,
+    versionCode: Int,
+    releaseOriginConfigured: Boolean,
+): AppUpdateState =
+    when (result) {
+        UpdateCheckResult.Skipped ->
+            previous.copy(
+                checking = false,
+                message =
+                    if (force && !releaseOriginConfigured) {
+                        UPDATE_UNCONFIGURED_MESSAGE
+                    } else {
+                        previous.message
+                    },
+            )
+        UpdateCheckResult.Current ->
+            previous.copy(
+                checking = false,
+                message = if (force) currentVersionUpdateMessage(versionCode) else null,
+            )
+        is UpdateCheckResult.Available ->
+            AppUpdateState(available = result.update)
+        UpdateCheckResult.Failed ->
+            previous.copy(
+                checking = false,
+                message = if (force) UPDATE_CHECK_FAILED_MESSAGE else null,
+            )
+    }
 
 internal fun shouldStartAdsLoad(
     ready: Boolean,
@@ -350,37 +391,41 @@ class AnimeStreamViewModel(private val container: AppContainer) : ViewModel() {
     fun checkForUpdate(force: Boolean = false) {
         if (updateJob?.isActive == true) return
         if (!force && mutableUpdateState.value.available != null) return
+        val releaseOriginConfigured = UpdatePolicy.releaseOrigin() != null
+        if (!releaseOriginConfigured) {
+            if (force) {
+                mutableUpdateState.update {
+                    it.copy(checking = false, message = UPDATE_UNCONFIGURED_MESSAGE)
+                }
+            }
+            return
+        }
         mutableUpdateState.update { it.copy(checking = true, message = if (force) null else it.message) }
         updateJob =
             viewModelScope.launch {
                 val result =
                     captureResult { updateRepository.check(BuildConfig.VERSION_CODE, force) }
                         .getOrDefault(UpdateCheckResult.Failed)
-                when (result) {
-                    UpdateCheckResult.Skipped -> mutableUpdateState.update { it.copy(checking = false) }
-                    UpdateCheckResult.Current ->
-                        mutableUpdateState.update {
-                            it.copy(
-                                checking = false,
-                                message = if (force) "已是最新版本（Build ${BuildConfig.VERSION_CODE}）" else null,
-                            )
-                        }
-                    is UpdateCheckResult.Available ->
-                        mutableUpdateState.value = AppUpdateState(available = result.update)
-                    UpdateCheckResult.Failed ->
-                        mutableUpdateState.update {
-                            it.copy(
-                                checking = false,
-                                message = if (force) "检查更新失败，请稍后重试" else null,
-                            )
-                        }
+                mutableUpdateState.update { current ->
+                    reduceUpdateCheckResult(
+                        previous = current,
+                        result = result,
+                        force = force,
+                        versionCode = BuildConfig.VERSION_CODE,
+                        releaseOriginConfigured = UpdatePolicy.releaseOrigin() != null,
+                    )
                 }
             }
     }
 
+    fun reportUpdateLaunchFailure() {
+        if (mutableUpdateState.value.available == null) return
+        mutableUpdateState.update { it.copy(message = UPDATE_OPEN_FAILED_MESSAGE) }
+    }
+
     fun snoozeUpdate() {
         val update = mutableUpdateState.value.available ?: return
-        mutableUpdateState.update { it.copy(available = null) }
+        mutableUpdateState.update { it.copy(available = null, message = null) }
         viewModelScope.launch { captureResult { updateRepository.snooze(update.versionCode) } }
     }
 
@@ -819,9 +864,18 @@ class AnimeStreamViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun loadPlayer(id: Long) {
+    fun loadPlayer(
+        id: Long,
+        preserveResumeMs: Long? = null,
+    ) {
         playerJob?.cancel()
-        mutablePlayerResumeMs.value = 0L
+        val floorResumeMs =
+            if (preserveResumeMs != null) {
+                preserveResumeMs.coerceAtLeast(mutablePlayerResumeMs.value).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        mutablePlayerResumeMs.value = floorResumeMs
         playerJob =
             viewModelScope.launch {
                 mutablePlayerAnime.value = Loadable(loading = true)
@@ -830,15 +884,16 @@ class AnimeStreamViewModel(private val container: AppContainer) : ViewModel() {
                         mutablePlayerAnime.value = Loadable(value = anime)
                         if (MediaUrlNormalizer.normalize(anime.videoUrl) != null) {
                             library.recordAnimeHistory(anime)
-                            // Optional: a failed or absent lookup just starts the title from zero.
+                            // Optional: a failed or absent lookup just starts from any preserved retry point or zero.
                             captureResult { library.animeWatchProgress(id) }
                                 .onSuccess { progress ->
                                     if (progress != null && !progress.completed) {
-                                        mutablePlayerResumeMs.value =
+                                        val cloudResumeMs =
                                             PlayerUiPolicy.resumePositionMs(
                                                 progress.positionSeconds,
                                                 progress.durationSeconds,
                                             )
+                                        mutablePlayerResumeMs.value = cloudResumeMs.coerceAtLeast(floorResumeMs)
                                     }
                                 }
                         }
@@ -863,6 +918,10 @@ class AnimeStreamViewModel(private val container: AppContainer) : ViewModel() {
             }
         }
     }
+
+    internal fun readerPreviewState(memoryCacheKey: String): Flow<ReaderPreviewState> = readerPreviewPreloader.state(memoryCacheKey)
+
+    internal fun currentReaderPreviewState(memoryCacheKey: String): ReaderPreviewState = readerPreviewPreloader.currentState(memoryCacheKey)
 
     fun prepareReader(
         mangaId: Long,

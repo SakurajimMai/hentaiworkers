@@ -118,6 +118,18 @@ private const val BRIGHTNESS_SYSTEM_DEFAULT = -1f
 private const val BRIGHTNESS_FALLBACK = 0.5f
 private const val SEEK_HUD_LINGER_MS = 700L
 
+internal fun resolveRetryResumePositionMs(
+    playerCurrentPositionMs: Long,
+    lastPolledPositionMs: Long = 0L,
+    savedResumePositionMs: Long = 0L,
+): Long =
+    maxOf(
+        playerCurrentPositionMs,
+        lastPolledPositionMs,
+        savedResumePositionMs,
+        0L,
+    )
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -134,6 +146,7 @@ fun PlayerScreen(
     var preRollDecided by remember(animeId) { mutableStateOf(false) }
     var pauseAdVisible by remember(animeId) { mutableStateOf(false) }
     var retryToken by remember { mutableIntStateOf(0) }
+    var retryResumeMs by remember(animeId) { mutableLongStateOf(0L) }
     var playbackError by remember(animeId) { mutableStateOf<String?>(null) }
     val anime = state.value?.takeIf { it.id == animeId }
     val videoUrl = MediaUrlNormalizer.normalize(anime?.videoUrl)
@@ -148,7 +161,12 @@ fun PlayerScreen(
     ImmersiveLandscapeEffect()
     BackHandler(onBack = onBack)
     LaunchedEffect(viewModel) { viewModel.ensureAdsLoaded() }
-    LaunchedEffect(animeId, retryToken) { viewModel.loadPlayer(animeId) }
+    LaunchedEffect(animeId, retryToken) {
+        viewModel.loadPlayer(
+            id = animeId,
+            preserveResumeMs = if (retryToken > 0) retryResumeMs.coerceAtLeast(resumeMs) else null,
+        )
+    }
     LaunchedEffect(animeId, adsState) {
         if (!preRollDecided) {
             when (PlayerAdPolicy.preRollDecision(adsState.ready, ads.player.preRollAd)) {
@@ -185,9 +203,14 @@ fun PlayerScreen(
                     resumePositionMs = resumeMs,
                     onBack = onBack,
                     onPauseAd = { pauseAdVisible = it && pauseAdAvailable },
-                    onError = {
+                    onError = { message, failedPositionMs ->
                         pauseAdVisible = false
-                        playbackError = it
+                        retryResumeMs =
+                            resolveRetryResumePositionMs(
+                                playerCurrentPositionMs = failedPositionMs,
+                                savedResumePositionMs = resumeMs,
+                            )
+                        playbackError = message
                     },
                     onProgress = { positionSeconds, durationSeconds, completed ->
                         viewModel.recordPlaybackProgress(animeId, positionSeconds, durationSeconds, completed)
@@ -232,7 +255,7 @@ private fun VideoStage(
     resumePositionMs: Long,
     onBack: () -> Unit,
     onPauseAd: (Boolean) -> Unit,
-    onError: (String) -> Unit,
+    onError: (String, Long) -> Unit,
     onProgress: (Long, Long, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -426,7 +449,13 @@ private fun VideoStage(
 
                 override fun onPlayerError(error: PlaybackException) {
                     pauseAdCallback(false)
-                    errorCallback(error.localizedMessage ?: "视频播放失败")
+                    val failedPositionMs =
+                        resolveRetryResumePositionMs(
+                            playerCurrentPositionMs = player.currentPosition,
+                            lastPolledPositionMs = positionMs,
+                            savedResumePositionMs = resumePositionMs,
+                        )
+                    errorCallback(error.localizedMessage ?: "视频播放失败", failedPositionMs)
                 }
             }
         val observer =
@@ -956,16 +985,36 @@ private fun PreRollOverlay(
     ad: PlayerPreRollAd,
     onDismiss: () -> Unit,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     var elapsed by remember(ad) { mutableIntStateOf(0) }
+    var lifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     val timing = remember(ad) { PlayerAdPolicy.normalizePreRollTiming(ad.playDuration, ad.totalDuration) }
     val total = timing.totalDurationSeconds
     val closeAfter = timing.closeDelaySeconds
-    LaunchedEffect(ad) {
+    DisposableEffect(lifecycleOwner) {
+        val observer =
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    lifecycleStarted = true
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    lifecycleStarted = false
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(ad, lifecycleStarted) {
+        if (!lifecycleStarted) return@LaunchedEffect
         while (elapsed < total) {
             delay(1_000)
             elapsed++
         }
-        onDismiss()
+        currentOnDismiss()
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AdMedia(

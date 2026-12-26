@@ -1,6 +1,7 @@
 package de.ixacg.animestream.reader
 
 import android.app.Activity
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -82,6 +84,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import de.ixacg.animestream.core.model.MangaChapterSummary
 import de.ixacg.animestream.core.model.MangaPage
@@ -89,7 +92,9 @@ import de.ixacg.animestream.ui.AnimeStreamViewModel
 import de.ixacg.animestream.ui.components.HtmlAd
 import de.ixacg.animestream.ui.library.formatChapter
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -249,6 +254,14 @@ fun ReaderScreen(
                             key(page.imageUrl) {
                                 val previewMemoryCacheKey =
                                     ReaderLogic.previewMemoryCacheKey(mangaId, chapterNumber, page)
+                                val previewStateFlow =
+                                    remember(viewModel, previewMemoryCacheKey) {
+                                        viewModel.readerPreviewState(previewMemoryCacheKey)
+                                    }
+                                val initialPreviewState =
+                                    remember(viewModel, previewMemoryCacheKey) {
+                                        viewModel.currentReaderPreviewState(previewMemoryCacheKey)
+                                    }
                                 ZoomableReaderPage(
                                     pagePosition = index,
                                     page = page,
@@ -261,6 +274,8 @@ fun ReaderScreen(
                                     onTap = { chromeVisible = !chromeVisible },
                                     readingScale = canvasState.scale,
                                     pagePanEnabled = !canvasState.hasMultiplePointers,
+                                    previewStateFlow = previewStateFlow,
+                                    initialPreviewState = initialPreviewState,
                                 )
                             }
                         }
@@ -473,6 +488,34 @@ fun ReaderScreen(
     }
 }
 
+internal fun buildReaderPageImageRequest(
+    context: Context,
+    imageUrl: String,
+    previewMemoryCacheKey: String,
+    retry: Int,
+    onStart: () -> Unit = {},
+    onSuccess: (Int, Int) -> Unit = { _, _ -> },
+    onError: () -> Unit = {},
+): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(imageUrl)
+        .memoryCacheKey(ReaderLogic.originalMemoryCacheKey(imageUrl, retry))
+        .placeholderMemoryCacheKey(previewMemoryCacheKey)
+        .diskCacheKey(imageUrl)
+        .diskCachePolicy(if (retry > 0) CachePolicy.WRITE_ONLY else CachePolicy.ENABLED)
+        .readerDisplayRequest()
+        .crossfade(false)
+        .listener(
+            onStart = { onStart() },
+            onSuccess = { _, result ->
+                onSuccess(
+                    result.drawable.intrinsicWidth.coerceAtLeast(0),
+                    result.drawable.intrinsicHeight.coerceAtLeast(0),
+                )
+            },
+            onError = { _, _ -> onError() },
+        ).build()
+
 @Composable
 internal fun ZoomableReaderPage(
     pagePosition: Int,
@@ -482,42 +525,56 @@ internal fun ZoomableReaderPage(
     onTap: () -> Unit,
     readingScale: Float = 1f,
     pagePanEnabled: Boolean = true,
+    previewStateFlow: Flow<ReaderPreviewState>? = null,
+    initialPreviewState: ReaderPreviewState = ReaderPreviewState.Idle,
 ) {
     val context = LocalContext.current
     var retry by remember(page.imageUrl) { mutableIntStateOf(0) }
+    val observedPreviewFlow = remember(previewStateFlow) { previewStateFlow ?: emptyFlow() }
+    val previewState by observedPreviewFlow.collectAsStateWithLifecycle(initialValue = initialPreviewState)
     val cachedBitmap =
-        remember(page.imageUrl, previewMemoryCacheKey, retry) {
+        remember(page.imageUrl, previewMemoryCacheKey, retry, previewState) {
             val memoryCache = context.imageLoader.memoryCache
             memoryCache?.get(MemoryCache.Key(ReaderLogic.originalMemoryCacheKey(page.imageUrl, retry)))?.bitmap
                 ?: memoryCache?.get(MemoryCache.Key(previewMemoryCacheKey))?.bitmap
         }
+    val currentCachedBitmap by rememberUpdatedState(cachedBitmap)
     var imageWidth by rememberSaveable(page.imageUrl) { mutableIntStateOf(cachedBitmap?.width ?: 0) }
     var imageHeight by rememberSaveable(page.imageUrl) { mutableIntStateOf(cachedBitmap?.height ?: 0) }
     val ratio = ReaderLogic.pageAspectRatio(imageWidth, imageHeight)
     var loadState by remember(page.imageUrl) {
         mutableStateOf(if (cachedBitmap == null) PageLoadState.Loading else PageLoadState.Preview)
     }
+    LaunchedEffect(cachedBitmap) {
+        val bitmap = cachedBitmap ?: return@LaunchedEffect
+        if (imageWidth <= 0 || imageHeight <= 0) {
+            imageWidth = bitmap.width
+            imageHeight = bitmap.height
+        }
+        if (loadState == PageLoadState.Loading) {
+            loadState = PageLoadState.Preview
+        }
+    }
     val zoomableState = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 1f, overzoomEffect = OverzoomEffect.Disabled))
     val imageState = rememberZoomableImageState(zoomableState)
     val request =
         remember(page.imageUrl, previewMemoryCacheKey, retry) {
-            val originalMemoryCacheKey = ReaderLogic.originalMemoryCacheKey(page.imageUrl, retry)
-            ImageRequest.Builder(context)
-                .data(page.imageUrl)
-                .memoryCacheKey(originalMemoryCacheKey)
-                .diskCacheKey(page.imageUrl)
-                .readerDisplayRequest()
-                .crossfade(false)
-                .listener(
-                    onStart = { loadState = if (cachedBitmap == null) PageLoadState.Loading else PageLoadState.Preview },
-                    onSuccess = { _, result ->
-                        val width = result.drawable.intrinsicWidth
-                        val height = result.drawable.intrinsicHeight
-                        imageWidth = width.coerceAtLeast(0)
-                        imageHeight = height.coerceAtLeast(0)
-                    },
-                    onError = { _, _ -> loadState = PageLoadState.Error },
-                ).build()
+            buildReaderPageImageRequest(
+                context = context,
+                imageUrl = page.imageUrl,
+                previewMemoryCacheKey = previewMemoryCacheKey,
+                retry = retry,
+                onStart = {
+                    if (loadState != PageLoadState.Ready) {
+                        loadState = if (currentCachedBitmap == null) PageLoadState.Loading else PageLoadState.Preview
+                    }
+                },
+                onSuccess = { width, height ->
+                    imageWidth = width
+                    imageHeight = height
+                },
+                onError = { loadState = PageLoadState.Error },
+            )
         }
     LaunchedEffect(imageState, page.imageUrl, retry) {
         snapshotFlow { imageState.isImageDisplayed }

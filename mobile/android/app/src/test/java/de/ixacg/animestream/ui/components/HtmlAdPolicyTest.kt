@@ -69,4 +69,81 @@ class HtmlAdPolicyTest {
             json.decodeFromString<PublicAdsConfig>("""{"feedSlots":[{"enabled":true,"placement":"banner"}]}""")
         assertEquals(true, legacy.feedSlots.single().enabled)
     }
+
+    @Test
+    fun navigationDecisionOpensExternalBrowserForMainAndChildIframeUserGesturesOnly() {
+        val frameUrl = "https://site.example/ads/html"
+        assertEquals(
+            HtmlAdNavigationDecision.OpenExternal("https://advertiser.example/landing?c=1"),
+            decideHtmlAdNavigation(
+                rawUrl = "https://advertiser.example/landing?c=1",
+                isForMainFrame = true,
+                hasGesture = true,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.OpenExternal("https://advertiser.example/iframe-target"),
+            decideHtmlAdNavigation(
+                rawUrl = "https://advertiser.example/iframe-target",
+                isForMainFrame = false,
+                hasGesture = true,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.AllowInWebView,
+            decideHtmlAdNavigation(
+                rawUrl = "https://ads.network.example/creative-frame",
+                isForMainFrame = false,
+                hasGesture = false,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.AllowInWebView,
+            decideHtmlAdNavigation(
+                rawUrl = "about:blank",
+                isForMainFrame = false,
+                hasGesture = false,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.Block,
+            decideHtmlAdNavigation(
+                rawUrl = "https://spam.example/auto-redirect",
+                isForMainFrame = true,
+                hasGesture = false,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.Block,
+            decideHtmlAdNavigation(
+                rawUrl = "https://site.example/ads/html#close",
+                isForMainFrame = true,
+                hasGesture = true,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.Block,
+            decideHtmlAdNavigation(
+                rawUrl = "intent://evil#Intent;scheme=https;end",
+                isForMainFrame = false,
+                hasGesture = true,
+                frameUrl = frameUrl,
+            ),
+        )
+        assertEquals(
+            HtmlAdNavigationDecision.Block,
+            decideHtmlAdNavigation(
+                rawUrl = "javascript:alert(1)",
+                isForMainFrame = true,
+                hasGesture = true,
+                frameUrl = frameUrl,
+            ),
+        )
+    }
 }

@@ -55,6 +55,7 @@ import de.ixacg.animestream.core.model.Anime
 import de.ixacg.animestream.core.model.FeedAdSlot
 import de.ixacg.animestream.core.model.MangaSummary
 import de.ixacg.animestream.ui.theme.InkRaised
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 fun ScreenHeader(
@@ -320,15 +321,19 @@ fun FeedAdCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val creative = remember(ad.html) { FeedAdCreative.imageCreative(ad.html) }
+    val validHttpUrl =
+        remember(ad.href, creative) {
+            ad.href.trim().ifBlank { creative?.linkHref.orEmpty() }.toHttpUrlOrNull()?.toString()
+        }
     val openLink: (() -> Unit)? =
-        ad.href.takeIf { it.isNotBlank() }?.let { href ->
-            { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(href))) } }
+        validHttpUrl?.let { targetUrl ->
+            { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))) } }
         }
     // Like the web card: a bare poster cell. The slot name (信息流广告 N) is an admin label and is never shown.
     val cell = modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp))
     val clickable = if (openLink != null) Modifier.clickable(onClick = openLink) else Modifier
     val fixed = HtmlAdPolicy.dimensions(ad.width, ad.height).width > 0
-    val imageUrl = remember(ad.html) { FeedAdCreative.imageUrl(ad.html) }
     when {
         ad.html.isBlank() -> {
             // Match the web placeholder: an empty slot still reserves one poster cell.
@@ -336,12 +341,12 @@ fun FeedAdCard(
                 Text("广告位招租", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        imageUrl != null -> {
+        creative != null -> {
             // A picture goes through the loader that already fetches every poster, and is
             // letterboxed in the cell whether or not the slot carries pixel dimensions.
             Box(cell.background(InkRaised).then(clickable)) {
                 RemoteImage(
-                    url = imageUrl,
+                    url = creative.imageUrl,
                     contentDescription = "广告",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit,
@@ -352,9 +357,21 @@ fun FeedAdCard(
             Box(cell) {
                 if (fixed) {
                     // A sized creative is letterboxed inside the poster cell; never crop it.
-                    HtmlAd(ad.html, modifier = Modifier.fillMaxSize(), width = ad.width, height = ad.height, contain = true)
+                    HtmlAd(
+                        ad.html,
+                        modifier = Modifier.fillMaxSize(),
+                        width = ad.width,
+                        height = ad.height,
+                        clickUrl = validHttpUrl.orEmpty(),
+                        contain = true,
+                    )
                 } else {
-                    HtmlAd(ad.html, modifier = Modifier.fillMaxSize(), fill = true)
+                    HtmlAd(
+                        ad.html,
+                        modifier = Modifier.fillMaxSize(),
+                        clickUrl = validHttpUrl.orEmpty(),
+                        fill = true,
+                    )
                 }
             }
         }
