@@ -13,13 +13,12 @@ import { AspectRatio } from '@/components/ui/aspect-ratio';
 import { HistoryBackLink } from '@/components/history-back-link';
 import { IconArrowLeft, IconPlay } from '@/components/icons';
 import { StructuredData } from '@/components/structured-data';
-import { breadcrumbJsonLd, isoDate, pageOpenGraph, siteOrigin } from '@/lib/seo';
+import { absoluteMediaUrl, breadcrumbJsonLd, isoDate, pageOpenGraph, siteOrigin } from '@/lib/seo';
 import { getIdentityService } from '@/lib/server/identity';
 import { isMangaFavorite } from '@/lib/server/manga-favorites';
+import { getMangaProgressForCurrentUser } from '@/lib/server/manga-progress';
 import { getSystemSettingsService } from '@/lib/server/system';
 import { MangaFavoriteButton } from '@/components/manga-favorite-button';
-
-export const revalidate = 60;
 
 type Params = Promise<{ slug: string }>;
 
@@ -81,10 +80,15 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
   const catalogHref = buildMangaListHref(await findMangaCatalogPage(manga.id));
   const firstChapter = manga.chapters[0]?.number;
   const user = await getIdentityService().getCurrentUser();
-  const [favorited, adsConfig] = await Promise.all([
+  const [favorited, savedProgress, adsConfig] = await Promise.all([
     user ? isMangaFavorite(manga.id) : Promise.resolve(false),
+    user ? getMangaProgressForCurrentUser(manga.id) : Promise.resolve(null),
     getSystemSettingsService().getPublicAdsConfig().catch(() => null),
   ]);
+  const resumeChapter = savedProgress
+    && manga.chapters.some((chapter) => chapter.number === savedProgress.chapterNumber)
+    ? savedProgress.chapterNumber
+    : null;
   let recommendations: Awaited<ReturnType<typeof listMangas>>['data'] = [];
   try {
     const result = await listMangas({
@@ -116,7 +120,7 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
           '@type': 'Book',
           name: manga.title,
           description: manga.description || undefined,
-          image: manga.coverUrl || undefined,
+          image: absoluteMediaUrl(manga.coverUrl),
           numberOfPages: manga.pageCount,
           url: `${siteOrigin()}/manga/${manga.id}`,
           author: manga.author ? { '@type': 'Person', name: manga.author } : undefined,
@@ -192,14 +196,34 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
           </div>
 
           <div className="mt-7 flex flex-wrap items-center gap-3">
-            {firstChapter != null && (
-              <Link
-                href={`/manga/${manga.id}/read/${firstChapter}`}
-                className="btn-ink inline-flex min-h-11 !rounded-xl !px-5"
-              >
-                <IconPlay size={13} />
-                开始阅读
-              </Link>
+            {resumeChapter != null ? (
+              <>
+                <Link
+                  href={`/manga/${manga.id}/read/${resumeChapter}`}
+                  className="btn-ink inline-flex min-h-11 !rounded-xl !px-5"
+                >
+                  <IconPlay size={13} />
+                  继续阅读 第 {resumeChapter} 话
+                </Link>
+                {firstChapter != null && firstChapter !== resumeChapter && (
+                  <Link
+                    href={`/manga/${manga.id}/read/${firstChapter}`}
+                    className="btn-ghost inline-flex min-h-11 !rounded-xl !px-4"
+                  >
+                    从第 {firstChapter} 话开始
+                  </Link>
+                )}
+              </>
+            ) : (
+              firstChapter != null && (
+                <Link
+                  href={`/manga/${manga.id}/read/${firstChapter}`}
+                  className="btn-ink inline-flex min-h-11 !rounded-xl !px-5"
+                >
+                  <IconPlay size={13} />
+                  开始阅读
+                </Link>
+              )
             )}
             <MangaFavoriteButton
               mangaId={manga.id}

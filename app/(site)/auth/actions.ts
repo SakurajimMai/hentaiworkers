@@ -20,7 +20,7 @@ import {
 } from '@/lib/server/identity';
 import { getSystemSettingsService } from '@/lib/server/system';
 import { toggleMangaFavorite } from '@/lib/server/manga-favorites';
-import { deleteAllMangaProgress } from '@/lib/server/manga-progress';
+import { deleteAllMangaProgress, deleteMangaProgress } from '@/lib/server/manga-progress';
 
 async function clientIp(): Promise<string | null> {
   const h = await headers();
@@ -173,7 +173,6 @@ export async function actionToggleFavoriteState(animeId: number, returnTo = `/wa
   try {
     const result = await getFavoritesService().toggle(animeId);
     revalidatePath('/favorites');
-    revalidatePath(`/watch/${animeId}`);
     return { ok: true as const, favorited: result.favorited };
   } catch (error) {
     if (isAuthRequiredError(error)) {
@@ -208,6 +207,22 @@ export async function actionClearWatchProgress(formData: FormData): Promise<void
   const returnTo = normalizeHistoryReturnTo(String(formData.get('returnTo') || ''));
   try {
     await getWatchProgressService().deleteMine(animeId);
+  } catch (error) {
+    if (isAuthRequiredError(error)) {
+      redirect(`/login?next=${encodeURIComponent(returnTo)}`);
+    }
+    redirect(withHistoryError(returnTo));
+  }
+  revalidatePath('/history');
+  revalidatePath('/');
+  redirect(returnTo);
+}
+
+export async function actionClearMangaProgress(formData: FormData): Promise<void> {
+  const mangaId = parseInt(String(formData.get('mangaId') || ''), 10);
+  const returnTo = normalizeHistoryReturnTo(String(formData.get('returnTo') || ''));
+  try {
+    await deleteMangaProgress(mangaId);
   } catch (error) {
     if (isAuthRequiredError(error)) {
       redirect(`/login?next=${encodeURIComponent(returnTo)}`);

@@ -13,6 +13,14 @@ export type MangaProgressItem = Readonly<{
   lastReadAt: string;
 }>;
 
+export type MangaReadingPosition = Readonly<{
+  chapterNumber: number;
+  pageIndex: number;
+}>;
+
+export const MAX_MANGA_CHAPTER_NUMBER = 100_000;
+export const MAX_MANGA_PAGE_INDEX = 100_000;
+
 const MAX_LIST = 100;
 
 let schemaReady: Promise<void> | null = null;
@@ -31,6 +39,7 @@ export async function ensureMangaProgressSchema(): Promise<void> {
           updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY manga_reading_progress_user_manga_uidx (user_id, manga_id),
           KEY manga_reading_progress_user_last_idx (user_id, last_read_at),
+          KEY manga_reading_progress_user_last_id_idx (user_id, last_read_at, id),
           KEY manga_reading_progress_manga_id_idx (manga_id)
         )
       `);
@@ -54,13 +63,76 @@ export function normalizeMangaProgressInput(input: {
 } = {}): { chapterNumber: number; pageIndex: number } {
   const chapterNumber = Math.floor(Number(input.chapterNumber));
   const pageIndex = Math.floor(Number(input.pageIndex ?? 0));
-  if (!Number.isFinite(chapterNumber) || chapterNumber < 1) {
+  if (
+    !Number.isFinite(chapterNumber)
+    || chapterNumber < 1
+    || chapterNumber > MAX_MANGA_CHAPTER_NUMBER
+  ) {
     throw new AppError('RESULT_INVALID', '无效的章节', 400);
   }
   return {
     chapterNumber,
-    pageIndex: Number.isFinite(pageIndex) ? Math.max(0, pageIndex) : 0,
+    pageIndex: Number.isFinite(pageIndex)
+      ? Math.min(MAX_MANGA_PAGE_INDEX, Math.max(0, pageIndex))
+      : 0,
   };
+}
+
+export async function getMangaProgressForCurrentUser(
+  mangaId: number,
+  deps?: {
+    getCurrentUser?: () => Promise<{ id: number } | null>;
+    ensureSchema?: () => Promise<void>;
+    queryPosition?: (
+      userId: number,
+      targetMangaId: number,
+    ) => Promise<{ chapter_number: unknown; page_index: unknown } | null>;
+  },
+): Promise<MangaReadingPosition | null> {
+  if (!Number.isInteger(mangaId) || mangaId <= 0) return null;
+  try {
+    const readUser = deps?.getCurrentUser ?? (() => getIdentityService().getCurrentUser());
+    const user = await readUser();
+    if (!user) return null;
+
+    const ensure = deps?.ensureSchema ?? ensureMangaProgressSchema;
+    await ensure();
+
+    const queryPosition = deps?.queryPosition ?? ((userId: number, targetMangaId: number) => (
+      withDbRetry(async () => {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          `SELECT chapter_number, page_index
+           FROM manga_reading_progress
+           WHERE user_id = ? AND manga_id = ?
+           LIMIT 1`,
+          [userId, targetMangaId],
+        );
+        const row = rows[0];
+        return row
+          ? { chapter_number: row.chapter_number, page_index: row.page_index }
+          : null;
+      })
+    ));
+
+    const row = await queryPosition(user.id, mangaId);
+    if (!row) return null;
+
+    const chapterNumber = Math.floor(Number(row.chapter_number));
+    if (
+      !Number.isFinite(chapterNumber)
+      || chapterNumber < 1
+      || chapterNumber > MAX_MANGA_CHAPTER_NUMBER
+    ) {
+      return null;
+    }
+    const rawPageIndex = Math.floor(Number(row.page_index ?? 0));
+    const pageIndex = Number.isFinite(rawPageIndex)
+      ? Math.min(MAX_MANGA_PAGE_INDEX, Math.max(0, rawPageIndex))
+      : 0;
+    return { chapterNumber, pageIndex };
+  } catch {
+    return null;
+  }
 }
 
 function toIso(value: unknown): string {
@@ -157,8 +229,17 @@ export async function mergeGuestMangaProgress(
   for (const row of rows.slice(0, MAX_LIST)) {
     if (!Number.isInteger(row.mangaId) || row.mangaId <= 0) continue;
     const chapterNumber = Math.floor(Number(row.chapterNumber));
-    if (!Number.isFinite(chapterNumber) || chapterNumber < 1) continue;
-    const pageIndex = Math.max(0, Math.floor(Number(row.pageIndex ?? 0)) || 0);
+    if (
+      !Number.isFinite(chapterNumber)
+      || chapterNumber < 1
+      || chapterNumber > MAX_MANGA_CHAPTER_NUMBER
+    ) {
+      continue;
+    }
+    const rawPageIndex = Math.floor(Number(row.pageIndex ?? 0));
+    const pageIndex = Number.isFinite(rawPageIndex)
+      ? Math.min(MAX_MANGA_PAGE_INDEX, Math.max(0, rawPageIndex))
+      : 0;
     const incomingAt = row.lastReadAt ? new Date(row.lastReadAt).getTime() : Date.now();
     const lastReadAt = Number.isFinite(incomingAt) ? new Date(incomingAt) : new Date();
 

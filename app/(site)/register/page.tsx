@@ -7,6 +7,7 @@ import { getIdentityService } from '@/lib/server/identity';
 import { getSystemSettingsService } from '@/lib/server/system';
 import {
   buildPublicLoginHref,
+  buildPublicRegisterHref,
   normalizePublicNext,
 } from '@/lib/server/shared/auth-navigation';
 import {
@@ -135,6 +136,15 @@ export default async function RegisterPage({
             <input type="hidden" name="email" value={awaitingCode} />
             <VerificationResendButton retryAt={Date.now() + retryAfter * 1000} initialSeconds={retryAfter} />
           </form>
+
+          <p className="mt-3 text-center font-ui text-[13px]">
+            <Link
+              href={buildPublicRegisterHref(next)}
+              className="link-soft underline underline-offset-2 decoration-line hover:decoration-ink"
+            >
+              更换邮箱
+            </Link>
+          </p>
         </>
       ) : !auth.registrationOpen ? (
         <div className="surface-panel p-6 space-y-4">

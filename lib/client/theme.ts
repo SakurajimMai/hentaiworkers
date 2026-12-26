@@ -17,6 +17,8 @@ export function applyTheme(mode: ThemeMode) {
   const root = document.documentElement;
   root.setAttribute('data-theme', mode);
   root.style.colorScheme = mode;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', THEME_COLORS[mode]);
+  const color = THEME_COLORS[mode];
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+    meta.setAttribute('content', color);
+  });
 }

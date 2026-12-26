@@ -16,6 +16,7 @@ import {
 import { noIndexMetadata } from '@/lib/seo';
 import {
   actionClearAllWatchProgress,
+  actionClearMangaProgress,
   actionClearWatchProgress,
 } from '../auth/actions';
 
@@ -25,6 +26,21 @@ export const metadata: Metadata = {
   title: '观看历史',
   ...noIndexMetadata,
 };
+
+const historyDateFormatter = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  timeZone: 'Asia/Shanghai',
+});
+
+function formatHistoryTime(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : historyDateFormatter.format(parsed);
+}
 
 function formatProgress(position: number, duration: number, completed: boolean): string {
   if (completed) return '已看完';
@@ -169,7 +185,7 @@ export default async function HistoryPage({
                     className="surface-card flex items-center justify-between gap-4 p-3.5 sm:p-4"
                   >
                     <Link
-                      href={`/manga/${item.slug}/read/${item.chapterNumber}`}
+                      href={`/manga/${item.mangaId}/read/${item.chapterNumber}`}
                       className="flex min-w-0 flex-1 items-center gap-3"
                     >
                       <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-border">
@@ -184,10 +200,20 @@ export default async function HistoryPage({
                         <p className="truncate font-ui text-sm font-medium text-ink">{item.title}</p>
                         <p className="font-meta mt-0.5 text-[11px] normal-case tracking-normal text-soft">
                           漫画 · 读到第 {item.chapterNumber} 话 ·{' '}
-                          {new Date(item.activityAt).toLocaleString()}
+                          {formatHistoryTime(item.activityAt)}
                         </p>
                       </div>
                     </Link>
+                    <form action={actionClearMangaProgress}>
+                      <input type="hidden" name="mangaId" value={item.mangaId} />
+                      <input type="hidden" name="returnTo" value={pageHref} />
+                      <button
+                        type="submit"
+                        className="shrink-0 rounded-full px-3 py-1.5 font-ui text-[12px] text-soft transition hover:bg-secondary hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.98]"
+                      >
+                        清除
+                      </button>
+                    </form>
                   </li>
                 );
               }
@@ -215,7 +241,7 @@ export default async function HistoryPage({
                       <p className="truncate font-ui text-sm font-medium text-ink">{item.title}</p>
                       <p className="font-meta mt-0.5 text-[11px] normal-case tracking-normal text-soft">
                         {formatProgress(item.positionSeconds, item.durationSeconds, item.completed)} ·{' '}
-                        {new Date(item.activityAt).toLocaleString()}
+                        {formatHistoryTime(item.activityAt)}
                       </p>
                       {(pct > 0 || item.completed) && (
                         <div className="mt-2 h-1 w-full max-w-[12rem] overflow-hidden rounded-full bg-muted">

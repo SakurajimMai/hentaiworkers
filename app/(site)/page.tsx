@@ -14,6 +14,10 @@ import { MediaImage } from '@/components/media-image';
 import { getAnimeById, listAnimes, recommendFromSeeds } from '@/lib/anime-service';
 import { isMangaEnabled, listMangas } from '@/lib/manga-client';
 import {
+  createPublicReadCache,
+  publicReadCacheKey,
+} from '@/lib/server/shared/stale-read-cache';
+import {
   getFavoritesService,
   getIdentityService,
   getWatchProgressService,
@@ -38,6 +42,14 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
   alternates: { canonical: '/' },
 };
+
+const heroAnimeCache = createPublicReadCache<Awaited<ReturnType<typeof getAnimeById>>>(64);
+
+function getCachedHeroAnime(animeId: number) {
+  return heroAnimeCache.get(publicReadCacheKey(['hero-anime', animeId]), () =>
+    getAnimeById(animeId),
+  );
+}
 
 export default async function HomePage() {
   let popular: Awaited<ReturnType<typeof listAnimes>>['data'] = [];
@@ -88,16 +100,15 @@ export default async function HomePage() {
       ...favorites.map((f) => f.id),
       ...progress.map((p) => p.animeId),
     ];
-    if (seedIds.length) {
-      forYou = await recommendFromSeeds(seedIds, {
-        excludeIds: [...completedIds, ...seedIds],
-        limit: 12,
-      });
-    }
+    const forYouPromise = seedIds.length
+      ? recommendFromSeeds(seedIds, {
+          excludeIds: [...completedIds, ...seedIds],
+          limit: 12,
+        })
+      : Promise.resolve([] as Awaited<ReturnType<typeof recommendFromSeeds>>);
     const slides = effectiveHeroSlides(system.hero);
-    if (slides.length) {
-      hero = (
-        await Promise.all(
+    const heroPromise: Promise<HeroItem[]> = slides.length
+      ? Promise.all(
           slides.map(async (slide, index): Promise<HeroItem | null> => {
             if (slide.kind === 'custom') {
               return {
@@ -110,7 +121,7 @@ export default async function HomePage() {
               };
             }
             if (!slide.animeId) return null;
-            const anime = await getAnimeById(slide.animeId);
+            const anime = await getCachedHeroAnime(slide.animeId);
             if (!anime) return null;
             return {
               id: anime.id,
@@ -123,23 +134,28 @@ export default async function HomePage() {
               href: slide.linkUrl || undefined,
             };
           }),
-        )
-      ).filter((item): item is HeroItem => item !== null);
-    } else {
-      const fallback = await Promise.all(
-        lat.data.slice(0, 6).map((a) => getAnimeById(a.id)),
-      );
-      hero = fallback
-        .filter((anime): anime is NonNullable<typeof anime> => Boolean(anime))
-        .map((anime) => ({
-          id: anime.id,
-          title: anime.title,
-          titleJapanese: anime.titleJapanese,
-          description: anime.description,
-          cover: anime.cover,
-          fanart: anime.fanart,
-        }));
-    }
+        ).then((resolved) => resolved.filter((item): item is HeroItem => item !== null))
+      : Promise.all(
+          lat.data.slice(0, 6).map(async (summary): Promise<HeroItem> => {
+            const anime = await getCachedHeroAnime(summary.id).catch(() => null);
+            if (!anime) {
+              return {
+                id: summary.id,
+                title: summary.title,
+                cover: summary.cover,
+              };
+            }
+            return {
+              id: anime.id,
+              title: anime.title,
+              titleJapanese: anime.titleJapanese,
+              description: anime.description,
+              cover: anime.cover,
+              fanart: anime.fanart,
+            };
+          }),
+        );
+    [forYou, hero] = await Promise.all([forYouPromise, heroPromise]);
   } catch {
     error = '加载失败';
   }

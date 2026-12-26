@@ -12,6 +12,7 @@ import { getMangaReaderConfig, getMangaReaderData, isMangaEnabled } from '@/lib/
 import { recordMangaView } from '@/lib/manga-views';
 import { getIdentityService } from '@/lib/server/identity';
 import { isMangaFavorite } from '@/lib/server/manga-favorites';
+import { getMangaProgressForCurrentUser } from '@/lib/server/manga-progress';
 import { getSystemSettingsService } from '@/lib/server/system';
 
 export const dynamic = 'force-dynamic';
@@ -74,7 +75,7 @@ export async function generateMetadata({
     ? await getCachedReaderData(slug, number)
     : null;
   return {
-    title: readerData ? `${readerData.manga.title} · P${number}` : '漫画阅读',
+    title: readerData ? `${readerData.manga.title} · 第 ${number} 话` : '漫画阅读',
     alternates: readerData
       ? { canonical: `/manga/${readerData.manga.id}/read/${number}` }
       : undefined,
@@ -97,6 +98,17 @@ export default async function MangaReadPage({ params }: { params: Params }) {
     permanentRedirect(`/manga/${readerData.manga.id}/read/${number}`);
   }
 
+  const chapters = readerData.manga.chapters;
+  const chapterIndex = chapters.findIndex((chapter) => chapter.number === number);
+  const prevChapterNumber = chapterIndex > 0 ? chapters[chapterIndex - 1]?.number ?? null : null;
+  const nextChapterNumber =
+    chapterIndex >= 0 && chapterIndex < chapters.length - 1
+      ? chapters[chapterIndex + 1]?.number ?? null
+      : null;
+
+  const savedProgress = await getMangaProgressForCurrentUser(readerData.manga.id);
+  const initialPage = savedProgress?.chapterNumber === number ? savedProgress.pageIndex : 0;
+
   const session = readReaderSession();
   const favorite = readReaderFavorite(readerData.manga.id, session);
   const readerAds = readReaderAds();
@@ -108,6 +120,11 @@ export default async function MangaReadPage({ params }: { params: Params }) {
       title={readerData.manga.title}
       mangaId={readerData.manga.id}
       chapterNumber={number}
+      chapterTitle={readerData.chapter.title}
+      prevChapterNumber={prevChapterNumber}
+      nextChapterNumber={nextChapterNumber}
+      savedChapterNumber={savedProgress?.chapterNumber ?? null}
+      initialPage={initialPage}
       pages={readerData.chapter.pages}
       pageCount={readerData.chapter.pageCount}
       session={session}

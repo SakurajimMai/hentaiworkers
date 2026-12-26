@@ -10,8 +10,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type SyntheticEvent,
 } from 'react';
+import Link from 'next/link';
 import { HistoryBackLink } from '@/components/history-back-link';
 import { IconArrowLeft, IconArrowUp, IconMaximize } from '@/components/icons';
 import { MangaFavoriteButton } from '@/components/manga-favorite-button';
@@ -20,6 +22,7 @@ import { ThemeMenu } from '@/components/theme-menu';
 import { HtmlAd } from '@/components/html-ad';
 import { normalizeAdDimensions, type AdDimensions } from '@/lib/ad-dimensions';
 import { htmlAdDocumentPath } from '@/lib/html-ad-document';
+import { mangaChapterLabel } from '@/lib/manga-tags';
 import { createReaderProgressWriteQueue } from '@/components/manga-reader-progress';
 import { ReaderImageScheduler } from '@/components/manga-reader-scheduler';
 import {
@@ -64,6 +67,10 @@ type MangaReaderProps = {
   title: string;
   mangaId: number;
   chapterNumber: number;
+  chapterTitle?: string | null;
+  prevChapterNumber?: number | null;
+  nextChapterNumber?: number | null;
+  savedChapterNumber?: number | null;
   pages: ReaderPage[];
   pageCount: number;
   session: Promise<MangaReaderSessionState>;
@@ -82,6 +89,10 @@ function MangaReaderEntry({
   title,
   mangaId,
   chapterNumber,
+  chapterTitle = null,
+  prevChapterNumber = null,
+  nextChapterNumber = null,
+  savedChapterNumber,
   pages,
   pageCount,
   session,
@@ -97,8 +108,13 @@ function MangaReaderEntry({
   const [initialPriorityPage, setInitialPriorityPage] = useState(boundedInitialPage);
   const [adsReady, setAdsReady] = useState(false);
   const [hasViewportTransition, setHasViewportTransition] = useState(false);
+  const [wasRestored, setWasRestored] = useState(
+    boundedInitialPage > 0
+      && (savedChapterNumber == null || savedChapterNumber === chapterNumber),
+  );
   const [showTop, setShowTop] = useState(false);
   const [chromeHidden, setChromeHidden] = useState(false);
+  const [canFullscreen, setCanFullscreen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [scheduler, setScheduler] = useState(
     () => new ReaderImageScheduler(pages.map((page) => page.index), boundedInitialPage),
@@ -149,13 +165,23 @@ function MangaReaderEntry({
   useLayoutEffect(() => {
     const indexes = [...pageRefs.current.keys()];
     const pageBound = indexes.reduce((maximum, index) => Math.max(maximum, index + 1), 0);
+    let rawStored: string | null = null;
     let saved: number | null = null;
     try {
-      saved = getStoredReaderPage(window.localStorage.getItem(readerKey), pageBound);
+      rawStored = window.localStorage.getItem(readerKey);
+      saved = getStoredReaderPage(rawStored, pageBound);
       if (saved != null && !indexes.includes(saved)) saved = null;
     } catch {
+      rawStored = null;
       saved = null;
     }
+    const cloudAlreadyOnThisChapter =
+      savedChapterNumber !== undefined
+        ? savedChapterNumber === chapterNumber
+        : rawStored !== null || boundedInitialPage > 0;
+    setWasRestored(
+      (rawStored !== null || boundedInitialPage > 0) && cloudAlreadyOnThisChapter,
+    );
     const restoredPage = saved ?? boundedInitialPage;
     if (restoredPage !== boundedInitialPage) {
       initialPriorityPageRef.current = restoredPage;
@@ -180,7 +206,7 @@ function MangaReaderEntry({
       if (restoredScheduler.enablePrefetch()) setAdmittedPages(restoredScheduler.admittedPages);
     }, READER_INITIAL_PREFETCH_DELAY_MS);
     return () => window.clearTimeout(prefetchTimer);
-  }, [boundedInitialPage, directImages, pages.length, readerKey]);
+  }, [boundedInitialPage, chapterNumber, directImages, pages.length, readerKey, savedChapterNumber]);
 
   const refreshViewport = useCallback(() => {
     // IntersectionObserver entries are only deltas. Refresh geometry so long pages
@@ -242,18 +268,41 @@ function MangaReaderEntry({
   }, []);
 
   useEffect(() => {
+    if (!adsReady || wasRestored || pages.length === 0) return;
+    try {
+      if (window.localStorage.getItem(readerKey) == null) {
+        window.localStorage.setItem(readerKey, String(activePageRef.current));
+      }
+    } catch {
+      // Storage may be unavailable in private browsing.
+    }
+  }, [adsReady, pages.length, readerKey, wasRestored]);
+
+  useEffect(() => {
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const onScroll = () => {
       if (scrollFrame.current != null) return;
       scrollFrame.current = window.requestAnimationFrame(() => {
         scrollFrame.current = null;
         refreshViewport();
-        const y = window.scrollY;
+        const maxScroll = Math.max(
+          0,
+          document.documentElement.scrollHeight - window.innerHeight,
+        );
+        const y = Math.min(Math.max(0, window.scrollY), maxScroll);
         setShowTop(y > 480);
+        const delta = y - lastScrollY.current;
         if (!reduceMotion.matches) {
-          setChromeHidden(y > lastScrollY.current && y > 96);
+          if (y <= 48) {
+            setChromeHidden(false);
+            lastScrollY.current = y;
+          } else if (Math.abs(delta) >= 8) {
+            setChromeHidden(delta > 0 && y > 96);
+            lastScrollY.current = y;
+          }
+        } else {
+          lastScrollY.current = y;
         }
-        lastScrollY.current = y;
       });
     };
     window.addEventListener('scroll', onScroll, { passive: true });
@@ -264,6 +313,9 @@ function MangaReaderEntry({
   }, [refreshViewport]);
 
   useEffect(() => {
+    setCanFullscreen(
+      Boolean(document.fullscreenEnabled && document.documentElement.requestFullscreen),
+    );
     const onFullscreenChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -277,7 +329,24 @@ function MangaReaderEntry({
     void document.documentElement.requestFullscreen?.();
   }, []);
 
+  const onCanvasClick = useCallback((event: MouseEvent<HTMLElement>) => {
+    if (pages.length === 0) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (
+      target.closest(
+        'a, button, input, select, textarea, summary, iframe, [role="button"], [role="link"], .reader-ad, .reader-chapter-nav',
+      )
+    ) {
+      return;
+    }
+    if (window.getSelection()?.toString()) return;
+    setChromeHidden((hidden) => !hidden);
+  }, [pages.length]);
+
   const progress = totalPages ? Math.round(((activePage + 1) / totalPages) * 100) : 0;
+  const shouldMountProgress = pages.length > 0 && (hasViewportTransition || (adsReady && !wasRestored));
 
   return (
     <div data-reader-shell className="reader-shell min-h-dvh">
@@ -293,8 +362,12 @@ function MangaReaderEntry({
           </HistoryBackLink>
           <div className="min-w-0 flex-1 px-1">
             <p className="truncate font-ui text-[13px] font-medium text-ink">{title}</p>
-            <p className="font-meta text-[10px] tabular" aria-live="polite">
-              P{activePage + 1} / P{totalPages || '—'}
+            <p className="flex items-center gap-1.5 truncate font-meta text-[10px] tabular">
+              <span className="truncate">{mangaChapterLabel(chapterNumber, chapterTitle)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0" aria-live="polite">
+                P{activePage + 1} / P{totalPages || '—'}
+              </span>
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -305,15 +378,17 @@ function MangaReaderEntry({
                 chapterNumber={chapterNumber}
               />
             </Suspense>
-            <button
-              type="button"
-              className="reader-icon-button"
-              aria-label={isFullscreen ? '退出全屏' : '全屏阅读'}
-              title={isFullscreen ? '退出全屏' : '全屏阅读'}
-              onClick={toggleFullscreen}
-            >
-              <IconMaximize size={15} />
-            </button>
+            {canFullscreen && (
+              <button
+                type="button"
+                className="reader-icon-button"
+                aria-label={isFullscreen ? '退出全屏' : '全屏阅读'}
+                title={isFullscreen ? '退出全屏' : '全屏阅读'}
+                onClick={toggleFullscreen}
+              >
+                <IconMaximize size={15} />
+              </button>
+            )}
             <ThemeMenu compact />
           </div>
         </div>
@@ -322,7 +397,7 @@ function MangaReaderEntry({
         </div>
       </header>
 
-      <main className="reader-canvas mx-auto w-full">
+      <main className="reader-canvas mx-auto w-full" onClick={onCanvasClick}>
         {pages.length === 0 ? (
           <div className="px-5 py-24 text-center">
             <p className="font-ui text-sm text-soft">这部作品还没有可阅读内容。</p>
@@ -333,6 +408,9 @@ function MangaReaderEntry({
         ) : (
           <ReaderPageList
             title={title}
+            mangaId={mangaId}
+            prevChapterNumber={prevChapterNumber}
+            nextChapterNumber={nextChapterNumber}
             pages={pages}
             admittedPages={directImages ? everyPage : admittedPages}
             directImages={directImages}
@@ -348,7 +426,7 @@ function MangaReaderEntry({
         )}
       </main>
 
-      {hasViewportTransition ? (
+      {shouldMountProgress ? (
         <Suspense fallback={null}>
           <ReaderProgressSlot
             session={session}
@@ -488,6 +566,9 @@ function ReaderCloudProgress({
 
 const ReaderPageList = memo(function ReaderPageList({
   title,
+  mangaId,
+  prevChapterNumber,
+  nextChapterNumber,
   pages,
   admittedPages,
   directImages,
@@ -501,6 +582,9 @@ const ReaderPageList = memo(function ReaderPageList({
   onRetry,
 }: {
   title: string;
+  mangaId: number;
+  prevChapterNumber: number | null;
+  nextChapterNumber: number | null;
   pages: ReaderPage[];
   admittedPages: ReadonlySet<number>;
   directImages: boolean;
@@ -537,6 +621,47 @@ const ReaderPageList = memo(function ReaderPageList({
           onRetry={onRetry}
         />
       ))}
+      <nav
+        aria-label="章节导航"
+        className="reader-chapter-nav mx-auto mt-6 flex w-[min(40rem,100%)] flex-wrap items-center justify-between gap-2.5 px-4 pt-5 border-t border-border/70"
+      >
+        {prevChapterNumber != null ? (
+          <Link
+            href={`/manga/${mangaId}/read/${prevChapterNumber}`}
+            className="btn-ghost min-h-10 !px-4 !text-[13px]"
+          >
+            上一话
+          </Link>
+        ) : (
+          <span
+            aria-disabled="true"
+            className="btn-ghost min-h-10 !px-4 !text-[13px] opacity-40 pointer-events-none select-none"
+          >
+            上一话
+          </span>
+        )}
+        <HistoryBackLink
+          href={`/manga/${mangaId}`}
+          className="btn-ghost min-h-10 !px-4 !text-[13px]"
+        >
+          章节目录
+        </HistoryBackLink>
+        {nextChapterNumber != null ? (
+          <Link
+            href={`/manga/${mangaId}/read/${nextChapterNumber}`}
+            className="btn-ink min-h-10 !px-4 !text-[13px]"
+          >
+            下一话
+          </Link>
+        ) : (
+          <span
+            aria-disabled="true"
+            className="btn-ghost min-h-10 !px-4 !text-[13px] opacity-40 pointer-events-none select-none"
+          >
+            下一话
+          </span>
+        )}
+      </nav>
       {nonCriticalReady ? (
         <Suspense fallback={null}>
           <ReaderAdSlot state={readerAds} position="bottom" contentReady />

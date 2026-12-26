@@ -16,14 +16,17 @@ export default function NotFound() {
           找不到这个页面
         </h1>
         <p className="mt-4 max-w-md font-ui text-[15px] leading-relaxed text-soft">
-          链接可能已失效，或内容已下架。你可以回到首页，或去浏览页继续看里番。
+          链接可能已失效，或内容已下架。你可以回到首页，或继续浏览里番与漫画。
         </p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-2">
           <Link href="/" className="btn-ink">
             返回首页
           </Link>
           <Link href="/browse" className="btn-ghost">
-            浏览
+            里番
+          </Link>
+          <Link href="/manga" className="btn-ghost">
+            漫画
           </Link>
         </div>
       </div>

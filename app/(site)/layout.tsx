@@ -108,16 +108,26 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
                       收藏
                     </Link>
                   </li>
-                  <li>
-                    <Link href="/login" className="link-soft">
-                      登录
-                    </Link>
-                  </li>
-                  <li>
-                    <Link href="/register" className="link-soft">
-                      注册
-                    </Link>
-                  </li>
+                  {user ? (
+                    <li>
+                      <Link href="/account" className="link-soft">
+                        用户中心
+                      </Link>
+                    </li>
+                  ) : (
+                    <>
+                      <li>
+                        <Link href="/login" className="link-soft">
+                          登录
+                        </Link>
+                      </li>
+                      <li>
+                        <Link href="/register" className="link-soft">
+                          注册
+                        </Link>
+                      </li>
+                    </>
+                  )}
                 </ul>
               </div>
               <div>

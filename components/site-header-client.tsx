@@ -1,8 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { BrandMark } from '@/components/brand-mark';
 import { IconClock, IconMenu, IconSearch, IconX } from '@/components/icons';
@@ -12,6 +20,25 @@ import {
   pushSearchHistory,
   readSearchHistory,
 } from '@/lib/client/search-history';
+
+function HeaderSearchQuerySync({
+  pathname,
+  onSync,
+}: {
+  pathname: string;
+  onSync: (query: string) => void;
+}) {
+  const searchParams = useSearchParams();
+  const searchKey = searchParams.toString();
+
+  useEffect(() => {
+    const params = new URLSearchParams(searchKey);
+    const nextQuery = params.get('q') ?? params.get('search') ?? '';
+    onSync(nextQuery);
+  }, [onSync, pathname, searchKey]);
+
+  return null;
+}
 
 export function SiteHeaderClient({
   siteTitle = 'AnimeStream',
@@ -27,9 +54,21 @@ export function SiteHeaderClient({
   const [menuOpen, setMenuOpen] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [portalReady, setPortalReady] = useState(false);
+  const searchFormRef = useRef<HTMLFormElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileDialogRef = useRef<HTMLElement | null>(null);
+  const mobileCloseRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMenuTitleId = useId();
   const router = useRouter();
   const pathname = usePathname();
+
+  const closeMenuAndRestoreFocus = useCallback(() => {
+    setMenuOpen(false);
+    window.requestAnimationFrame(() => {
+      menuTriggerRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
 
   useEffect(() => {
     const handleGlobalSlash = (e: KeyboardEvent) => {
@@ -59,17 +98,68 @@ export function SiteHeaderClient({
   }, [pathname]);
 
   useEffect(() => {
-    if (!menuOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
+    if (!focused) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (searchFormRef.current && !searchFormRef.current.contains(event.target as Node)) {
+        setFocused(false);
+      }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setFocused(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [focused]);
+
+  useEffect(() => {
+    if (!menuOpen || !portalReady) return;
+    const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    mobileCloseRef.current?.focus({ preventScroll: true });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMenuAndRestoreFocus();
+        return;
+      }
+      if (event.key !== 'Tab' || !mobileDialogRef.current) return;
+      const controls = Array.from(
+        mobileDialogRef.current.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (element) =>
+          !element.matches(':disabled') && element.getClientRects().length > 0,
+      );
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (!first) {
+        event.preventDefault();
+        return;
+      }
+      if (event.shiftKey && (active === first || !controls.includes(active!))) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && (active === last || !controls.includes(active!))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
-      document.body.style.overflow = '';
+      document.body.style.overflow = previousOverflow;
     };
-  }, [menuOpen]);
+  }, [closeMenuAndRestoreFocus, menuOpen, portalReady]);
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,6 +184,9 @@ export function SiteHeaderClient({
 
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/90 bg-background/90 backdrop-blur-md">
+      <Suspense fallback={null}>
+        <HeaderSearchQuerySync pathname={pathname} onSync={setQ} />
+      </Suspense>
       <div className="page-shell flex min-h-14 items-center gap-2.5 sm:gap-4 !max-w-6xl">
         <Link
           href="/"
@@ -126,7 +219,16 @@ export function SiteHeaderClient({
           </Link>
         </nav>
 
-        <form onSubmit={onSubmit} className="relative ml-auto w-[min(38vw,11rem)] flex-1 sm:max-w-sm focus-within:sm:max-w-md transition-all">
+        <form
+          ref={searchFormRef}
+          onSubmit={onSubmit}
+          onBlurCapture={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setFocused(false);
+            }
+          }}
+          className="relative ml-auto w-[min(38vw,11rem)] flex-1 sm:max-w-sm focus-within:sm:max-w-md transition-all"
+        >
           <div className="relative flex items-center">
             <IconSearch
               size={15}
@@ -142,9 +244,6 @@ export function SiteHeaderClient({
               onFocus={() => {
                 setFocused(true);
                 setHistory(readSearchHistory());
-              }}
-              onBlur={() => {
-                window.setTimeout(() => setFocused(false), 150);
               }}
               className={`h-9 w-full rounded-full border bg-card pl-9 pr-8 font-ui text-[13px] text-foreground outline-none transition-all ${
                 focused
@@ -162,7 +261,10 @@ export function SiteHeaderClient({
                 type="button"
                 className="absolute right-2 grid h-6 w-6 place-items-center rounded-full text-soft hover:bg-secondary hover:text-ink transition-colors cursor-pointer"
                 aria-label="清空输入"
-                onClick={() => setQ('')}
+                onClick={() => {
+                  setQ('');
+                  inputRef.current?.focus();
+                }}
               >
                 <IconX size={12} />
               </button>
@@ -175,10 +277,10 @@ export function SiteHeaderClient({
                 <button
                   type="button"
                   className="font-ui text-[11px] text-muted-foreground hover:text-foreground transition-colors"
-                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     clearSearchHistory();
                     setHistory([]);
+                    inputRef.current?.focus();
                   }}
                 >
                   清除
@@ -190,7 +292,6 @@ export function SiteHeaderClient({
                     <button
                       type="button"
                       className="flex w-full items-center gap-2 px-3.5 py-2 font-ui text-[13px] text-foreground hover:bg-secondary transition-colors"
-                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setQ(item);
                         pushSearchHistory(item);
@@ -214,11 +315,16 @@ export function SiteHeaderClient({
         </div>
 
         <button
+          ref={menuTriggerRef}
           type="button"
           className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-ink transition hover:bg-secondary active:scale-[0.97] md:hidden"
           aria-label={menuOpen ? '关闭菜单' : '打开菜单'}
           aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
+          aria-haspopup="dialog"
+          onClick={() => {
+            if (menuOpen) closeMenuAndRestoreFocus();
+            else setMenuOpen(true);
+          }}
         >
           {menuOpen ? <IconX size={17} /> : <IconMenu size={17} />}
         </button>
@@ -227,23 +333,28 @@ export function SiteHeaderClient({
       {portalReady && menuOpen
         ? createPortal(
             <div className="md:hidden">
-              <button
-                type="button"
+              <div
+                aria-hidden="true"
                 className="fixed inset-0 z-[80] bg-scrim/40 backdrop-blur-sm transition-opacity"
-                aria-label="关闭菜单"
-                onClick={() => setMenuOpen(false)}
+                onClick={closeMenuAndRestoreFocus}
               />
               <aside
+                ref={mobileDialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby={mobileMenuTitleId}
                 className="fixed right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-[90] flex max-h-[min(28rem,calc(100dvh-1.5rem))] w-[min(16rem,84vw)] flex-col overflow-y-auto rounded-2xl border border-border bg-card/95 px-3.5 py-3.5 shadow-2xl backdrop-blur-md"
-                aria-label="移动端菜单"
               >
                 <div className="mb-2 flex items-center justify-between px-1">
-                  <p className="font-ui text-[13px] font-semibold text-ink">菜单</p>
+                  <p id={mobileMenuTitleId} className="font-ui text-[13px] font-semibold text-ink">
+                    菜单
+                  </p>
                   <button
+                    ref={mobileCloseRef}
                     type="button"
                     className="grid h-8 w-8 place-items-center rounded-full border border-border bg-card text-ink"
                     aria-label="关闭菜单"
-                    onClick={() => setMenuOpen(false)}
+                    onClick={closeMenuAndRestoreFocus}
                   >
                     <IconX size={16} />
                   </button>

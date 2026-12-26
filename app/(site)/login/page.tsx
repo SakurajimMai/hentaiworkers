@@ -6,6 +6,7 @@ import { getIdentityService } from '@/lib/server/identity';
 import { getSystemSettingsService } from '@/lib/server/system';
 import {
   buildPublicRegisterHref,
+  buildVerificationHref,
   normalizePublicNext,
 } from '@/lib/server/shared/auth-navigation';
 import { actionPublicLogin } from '../auth/actions';
@@ -22,7 +23,7 @@ export const metadata: Metadata = {
 
 const ERRORS: Record<string, string> = {
   '1': '邮箱或密码不正确，请重试。',
-  verify: '账号未完成邮箱验证，请查收邮件中的链接。',
+  verify: '账号未完成邮箱验证，请输入邮件中的 6 位验证码完成验证。',
   turnstile: '人机验证失败，请重试。',
   rate: '尝试次数过多，请稍后再试。',
 };
@@ -56,7 +57,7 @@ export default async function LoginPage({
         <p className="font-meta mb-2">Account</p>
         <h1 className="section-title text-3xl sm:text-4xl text-ink">登录</h1>
         <p className="mt-2 font-ui text-sm text-soft leading-relaxed">
-          使用注册邮箱登录，收藏与观看进度会同步到云端。
+          使用注册邮箱或用户名登录，收藏与观看进度会同步到云端。
         </p>
       </div>
 
@@ -77,7 +78,18 @@ export default async function LoginPage({
       )}
       {error && (
         <div className="mb-4 notice-error !text-sm">
-          {ERRORS[error] ?? ERRORS['1']}
+          <span>{ERRORS[error] ?? ERRORS['1']}</span>
+          {error === 'verify' && (
+            <>
+              {' '}
+              <Link
+                href={buildVerificationHref('/verify-email', { next })}
+                className="font-medium underline underline-offset-2"
+              >
+                前往验证邮箱
+              </Link>
+            </>
+          )}
         </div>
       )}
 
@@ -85,14 +97,15 @@ export default async function LoginPage({
         <input type="hidden" name="next" value={next} />
         <div>
           <label className="admin-label" htmlFor="email">
-            邮箱
+            邮箱或用户名
           </label>
           <input
             id="email"
             name="email"
-            type="email"
+            type="text"
+            inputMode="email"
             required
-            autoComplete="email"
+            autoComplete="username"
             className="admin-input"
             placeholder="you@example.com"
           />

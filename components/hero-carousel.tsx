@@ -27,15 +27,18 @@ export function HeroCarousel({
   intervalSeconds?: number;
 }) {
   const [active, setActive] = useState(0);
+  const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
   const touchStartX = useRef<number | null>(null);
   const intervalMs = Math.max(2, Math.min(60, intervalSeconds)) * 1000;
+  const paused = hovered || focusWithin;
 
   useEffect(() => {
-    if (items.length <= 1) return;
+    if (items.length <= 1 || paused) return;
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const id = window.setInterval(() => setActive((i) => (i + 1) % items.length), intervalMs);
     return () => window.clearInterval(id);
-  }, [active, intervalMs, items.length]);
+  }, [active, intervalMs, items.length, paused]);
 
   if (!items.length) return null;
 
@@ -73,6 +76,14 @@ export function HeroCarousel({
       aria-roledescription="carousel"
       aria-label="精选作品"
       tabIndex={0}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocusWithin(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusWithin(false);
+        }
+      }}
       onKeyDown={(event) => {
         if (event.key === 'ArrowLeft') {
           event.preventDefault();
@@ -105,6 +116,7 @@ export function HeroCarousel({
               isActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
             aria-hidden={!isActive}
+            inert={!isActive || undefined}
           >
             {shouldLoad(idx) && (
               <div className="absolute inset-0">

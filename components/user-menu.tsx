@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   IconBookmark,
   IconChevronDown,
@@ -28,6 +28,8 @@ const MENU_LINKS = [
 export function UserMenu({ name, isAdmin, variant = 'dropdown' }: UserMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelId = useId();
   const pathname = usePathname();
 
   useEffect(() => {
@@ -42,7 +44,11 @@ export function UserMenu({ name, isAdmin, variant = 'dropdown' }: UserMenuProps)
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -87,11 +93,20 @@ export function UserMenu({ name, isAdmin, variant = 'dropdown' }: UserMenuProps)
   }
 
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div
+      ref={rootRef}
+      className="relative shrink-0"
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
-        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         onClick={() => setOpen((value) => !value)}
         className="flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-card pl-2.5 pr-2 font-ui text-[13px] text-foreground transition hover:bg-secondary active:scale-[0.98]"
       >
@@ -104,21 +119,21 @@ export function UserMenu({ name, isAdmin, variant = 'dropdown' }: UserMenuProps)
       </button>
       {open && (
         <div
-          role="menu"
+          id={panelId}
+          aria-label="账号菜单"
           className="absolute right-0 top-[calc(100%+0.5rem)] z-[70] min-w-44 overflow-hidden rounded-xl border border-border bg-card p-1 shadow-ink animate-in fade-in zoom-in-95 duration-150"
         >
           <div className="border-b border-border px-3 py-2">
             <p className="font-meta text-[10px] text-soft">当前登录</p>
             <p className="truncate font-ui text-[13px] font-medium text-ink">{name}</p>
           </div>
-          <div className="py-1">
+          <nav className="py-1" aria-label="账号导航">
             {links.map((item) => {
               const isAdm = item.href === '/admin';
               return (
                 <Link
                   key={item.href}
                   href={item.href}
-                  role="menuitem"
                   className={`flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 font-ui text-[13px] transition ${
                     isAdm
                       ? 'text-accent font-medium hover:bg-accent-soft'
@@ -130,11 +145,10 @@ export function UserMenu({ name, isAdmin, variant = 'dropdown' }: UserMenuProps)
                 </Link>
               );
             })}
-          </div>
+          </nav>
           <form action={actionPublicLogout} className="border-t border-border pt-1">
             <button
               type="submit"
-              role="menuitem"
               className="flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left font-ui text-[13px] text-foreground transition hover:bg-secondary"
             >
               <IconLogout size={14} className="text-muted-foreground" />

@@ -7,6 +7,7 @@ import { HorizontalCarousel } from '@/components/horizontal-carousel';
 import { horizontalCarouselItemClass } from '@/components/horizontal-carousel-model';
 import { LibraryPagination } from '@/components/library-pagination';
 import { MediaImage } from '@/components/media-image';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import {
   clearLocalWatchProgress,
   readLocalWatchProgress,
@@ -97,6 +98,7 @@ const GUEST_HISTORY_PAGE_SIZE = 20;
 export function GuestHistoryList({ initialPage = 1 }: { initialPage?: number }) {
   const [rows, setRows] = useState<LocalWatchProgress[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const router = useRouter();
 
   useEffect(() => {
@@ -197,13 +199,22 @@ export function GuestHistoryList({ initialPage = 1 }: { initialPage?: number }) 
         <button
           type="button"
           className="btn-danger !text-[13px]"
-          onClick={() => {
-            clearLocalWatchProgress();
-            setRows([]);
-          }}
+          onClick={() => setConfirmClearOpen(true)}
         >
           清除本机全部历史
         </button>
+        <ConfirmDialog
+          open={confirmClearOpen}
+          title="清除确认"
+          message="确定清除本机全部观看历史？此操作不可撤销。"
+          confirmLabel="清除全部"
+          onCancel={() => setConfirmClearOpen(false)}
+          onConfirm={() => {
+            setConfirmClearOpen(false);
+            clearLocalWatchProgress();
+            setRows([]);
+          }}
+        />
       </div>
     </div>
   );
