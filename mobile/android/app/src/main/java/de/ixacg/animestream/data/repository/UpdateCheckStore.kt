@@ -40,6 +40,10 @@ class UpdateCheckStore(context: Context) {
         dataStore.edit { preferences -> preferences[LAST_FAILURE_AT] = now }
     }
 
+    internal suspend fun clearForTest() {
+        dataStore.edit { preferences -> preferences.clear() }
+    }
+
     suspend fun snooze(
         versionCode: Int,
         remindAfter: Long,

@@ -35,6 +35,7 @@ class UpdateRepository(
     private val store: UpdateCheckStore,
     private val supportedAbis: List<String>,
     private val now: () -> Long = { System.currentTimeMillis() },
+    private val repository: String = UpdatePolicy.configuredRepository,
 ) {
     private val mutex = Mutex()
 
@@ -45,7 +46,7 @@ class UpdateRepository(
         mutex.withLock {
             val checkedAt = now()
             // Builds without a configured release repository never contact the update endpoint.
-            if (UpdatePolicy.releaseOrigin() == null) return@withLock UpdateCheckResult.Skipped
+            if (UpdatePolicy.releaseOrigin(repository) == null) return@withLock UpdateCheckResult.Skipped
             val snapshot = readSnapshot() ?: return@withLock UpdateCheckResult.Failed
             if (!force && !UpdatePolicy.shouldAutomaticallyCheck(snapshot, checkedAt)) {
                 return@withLock UpdateCheckResult.Skipped
@@ -64,7 +65,7 @@ class UpdateRepository(
                     return@withLock UpdateCheckResult.Failed
                 }
 
-            val update = UpdatePolicy.selectUpdate(manifest, supportedAbis)
+            val update = UpdatePolicy.selectUpdate(manifest, supportedAbis, repository = repository)
             if (update == null) {
                 recordFailure(checkedAt)
                 return@withLock UpdateCheckResult.Failed
@@ -124,8 +125,8 @@ class UpdateRepository(
         }
     }
 
-    private companion object {
-        const val UPDATE_TIMEOUT_MS = 4_000L
+    companion object {
+        internal const val UPDATE_TIMEOUT_MS = 10_000L
     }
 }
 

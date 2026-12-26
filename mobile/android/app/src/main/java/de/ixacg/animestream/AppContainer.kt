@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 
@@ -63,15 +64,10 @@ class AppContainer(context: Context) {
     val imageLoader: ImageLoader =
         ImageLoader.Builder(applicationContext)
             .okHttpClient {
-                networkClient.newBuilder()
-                    .addInterceptor { chain ->
-                        val builder = chain.request().newBuilder()
-                        MediaUrlNormalizer.imageHeaders().forEach { (name, value) ->
-                            builder.header(name, value)
-                        }
-                        chain.proceed(builder.build())
-                    }
-                    .build()
+                createImageHttpClient(
+                    baseClient = networkClient,
+                    originUrl = apiOrigin,
+                )
             }
             .components {
                 add(ReaderImageSingleFlight.Factory())
@@ -87,5 +83,31 @@ class AppContainer(context: Context) {
 
     companion object {
         internal const val MAX_REQUESTS_PER_HOST = 8
+
+        internal fun createImageHttpClient(
+            baseClient: OkHttpClient,
+            originUrl: HttpUrl,
+        ): OkHttpClient =
+            baseClient.newBuilder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val builder = request.newBuilder().removeHeader("Referer")
+                    MediaUrlNormalizer.imageHeaders(
+                        requestUrl = request.url,
+                        originUrl = originUrl,
+                    ).forEach { (name, value) ->
+                        builder.header(name, value)
+                    }
+                    chain.proceed(builder.build())
+                }
+                .addNetworkInterceptor { chain ->
+                    val request = chain.request()
+                    if (!MediaUrlNormalizer.shouldAttachOriginReferer(request.url, originUrl)) {
+                        chain.proceed(request.newBuilder().removeHeader("Referer").build())
+                    } else {
+                        chain.proceed(request)
+                    }
+                }
+                .build()
     }
 }

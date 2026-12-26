@@ -10,6 +10,7 @@ import de.ixacg.animestream.core.model.Tag
 import de.ixacg.animestream.core.network.AnimeStreamApi
 import de.ixacg.animestream.core.network.ApiError
 import de.ixacg.animestream.core.network.apiCall
+import de.ixacg.animestream.reader.ReaderPreparationKey
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -66,7 +67,7 @@ class CatalogRepository(private val api: AnimeStreamApi) {
     suspend fun chapter(
         id: Long,
         number: Double,
-    ): MangaChapterResponse = apiCall { api.mangaChapter(id, number) }
+    ): MangaChapterResponse = apiCall { api.mangaChapter(id, ReaderPreparationKey.of(id, number).chapter) }
 
     suspend fun mangaRecommendations(manga: MangaDetail): List<de.ixacg.animestream.core.model.MangaSummary> {
         val tag = manga.tags.firstOrNull()

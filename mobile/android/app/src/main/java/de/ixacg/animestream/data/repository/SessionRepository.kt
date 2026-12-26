@@ -7,6 +7,7 @@ import de.ixacg.animestream.core.network.ApiError
 import de.ixacg.animestream.core.network.SessionCookieStore
 import de.ixacg.animestream.core.network.apiCall
 import de.ixacg.animestream.core.network.requireSuccessful
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +30,17 @@ class SessionRepository(
         cookieStore.hydrate()
         val user =
             if (cookieStore.hasSessionCookie()) {
-                runCatching { apiCall { api.me().user } }.getOrNull()
+                try {
+                    val envelope = apiCall { api.me() }
+                    if (envelope.user == null) {
+                        cookieStore.clear()
+                    }
+                    envelope.user
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    null
+                }
             } else {
                 null
             }

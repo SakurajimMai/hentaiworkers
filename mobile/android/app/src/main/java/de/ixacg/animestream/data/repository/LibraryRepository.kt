@@ -8,7 +8,6 @@ import de.ixacg.animestream.core.database.MangaFavoriteEntity
 import de.ixacg.animestream.core.database.MangaHistoryEntity
 import de.ixacg.animestream.core.database.asModel
 import de.ixacg.animestream.core.model.Anime
-import de.ixacg.animestream.core.model.CloudWatchItem
 import de.ixacg.animestream.core.model.AnimeFavorite
 import de.ixacg.animestream.core.model.AnimeHistory
 import de.ixacg.animestream.core.model.FavoriteBody
@@ -24,6 +23,7 @@ import de.ixacg.animestream.core.model.WatchMergeRow
 import de.ixacg.animestream.core.model.WatchProgressBody
 import de.ixacg.animestream.core.network.AnimeStreamApi
 import de.ixacg.animestream.core.network.ApiError
+import de.ixacg.animestream.core.network.WatchProgressRecord
 import de.ixacg.animestream.core.network.apiCall
 import de.ixacg.animestream.core.network.requireSuccessful
 import java.time.Instant
@@ -159,10 +159,10 @@ class LibraryRepository(
      * Cloud watch progress for one title. Best effort: signed-out viewers and failed reads return
      * null so the player simply starts from the beginning instead of surfacing an error.
      */
-    suspend fun animeWatchProgress(animeId: Long): CloudWatchItem? {
+    suspend fun animeWatchProgress(animeId: Long): WatchProgressRecord? {
         if (animeId <= 0 || !isLoggedIn()) return null
         return runCatching {
-            apiCall { api.watchProgress() }.data.firstOrNull { it.animeId == animeId }
+            apiCall { api.animeWatchProgress(animeId) }.data?.takeIf { it.animeId == animeId }
         }.getOrNull()
     }
 

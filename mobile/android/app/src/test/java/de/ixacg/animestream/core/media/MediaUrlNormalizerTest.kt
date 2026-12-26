@@ -1,6 +1,8 @@
 package de.ixacg.animestream.core.media
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,5 +50,45 @@ class MediaUrlNormalizerTest {
             ),
         )
         assertNull(MediaUrlNormalizer.normalize("javascript:alert(1)"))
+    }
+
+    @Test
+    fun `preserves comma parameters inside CDN URLs while splitting distinct entries`() {
+        val singleCdn = "https://img.example.com/cdn-cgi/image/w=800,q=85,format=auto/page1.webp"
+        assertEquals(
+            listOf(singleCdn),
+            MediaUrlNormalizer.split(singleCdn),
+        )
+
+        val secondCdn = "https://res.cloudinary.com/demo/image/upload/c_fill,w_400,h_600/page2.webp"
+        val thirdCdn = "https://img.example.com/cover.webp?size=800,1200"
+        assertEquals(
+            listOf(singleCdn, secondCdn, thirdCdn),
+            MediaUrlNormalizer.split("$singleCdn,$secondCdn, $thirdCdn"),
+        )
+        assertEquals(
+            listOf(singleCdn, secondCdn, thirdCdn),
+            MediaUrlNormalizer.split("$singleCdn\n$secondCdn | $thirdCdn; $singleCdn"),
+        )
+    }
+
+    @Test
+    fun `image headers send mobile browser user agent and prevent https referer downgrade`() {
+        val httpsOrigin = "https://www.ixacg.de/".toHttpUrl()
+        val httpOrigin = "http://10.0.2.2:3000/".toHttpUrl()
+        val httpsImage = "https://img.example.com/cdn-cgi/image/w=800,q=85/page1.webp".toHttpUrl()
+        val httpImage = "http://legacy.example.com/page1.jpg".toHttpUrl()
+
+        val httpsHeaders = MediaUrlNormalizer.imageHeaders(requestUrl = httpsImage, originUrl = httpsOrigin)
+        assertEquals("https://www.ixacg.de/", httpsHeaders["Referer"])
+        assertEquals(MediaUrlNormalizer.MOBILE_BROWSER_USER_AGENT, httpsHeaders["User-Agent"])
+        assertFalse(httpsHeaders["User-Agent"].orEmpty().startsWith("okhttp"))
+
+        val downgradedHeaders = MediaUrlNormalizer.imageHeaders(requestUrl = httpImage, originUrl = httpsOrigin)
+        assertNull(downgradedHeaders["Referer"])
+        assertEquals(MediaUrlNormalizer.MOBILE_BROWSER_USER_AGENT, downgradedHeaders["User-Agent"])
+
+        val matchingHttpHeaders = MediaUrlNormalizer.imageHeaders(requestUrl = httpImage, originUrl = httpOrigin)
+        assertEquals("http://10.0.2.2:3000/", matchingHttpHeaders["Referer"])
     }
 }

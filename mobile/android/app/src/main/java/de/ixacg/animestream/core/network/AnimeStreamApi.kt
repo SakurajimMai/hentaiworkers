@@ -25,6 +25,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -92,7 +93,7 @@ interface AnimeStreamApi {
     @GET("api/mangas/{id}/chapters/{number}")
     suspend fun mangaChapter(
         @Path("id") id: Long,
-        @Path("number") chapterNumber: Double,
+        @Path("number") chapterNumber: String,
     ): MangaChapterResponse
 
     @GET("api/ads")
@@ -121,6 +122,11 @@ interface AnimeStreamApi {
     suspend fun watchProgress(
         @Query("limit") limit: Int = 50,
     ): WatchProgressEnvelope
+
+    @GET("api/me/watch-progress/{animeId}")
+    suspend fun animeWatchProgress(
+        @Path("animeId") animeId: Long,
+    ): SingleWatchProgressEnvelope
 
     @PUT("api/me/watch-progress/{animeId}")
     suspend fun putWatchProgress(
@@ -165,6 +171,22 @@ interface AnimeStreamApi {
     @DELETE("api/me/manga-progress")
     suspend fun clearMangaProgress(): Response<Unit>
 }
+
+@Serializable
+data class WatchProgressRecord(
+    val userId: Long = 0,
+    val animeId: Long,
+    val episodeId: Long? = null,
+    val positionSeconds: Long = 0,
+    val durationSeconds: Long = 0,
+    val completed: Boolean = false,
+    val firstWatchedAt: String? = null,
+    val lastWatchedAt: String = "",
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class SingleWatchProgressEnvelope(val data: WatchProgressRecord? = null)
 
 class ApiError(
     override val message: String,
