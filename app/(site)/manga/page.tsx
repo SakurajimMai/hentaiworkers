@@ -12,11 +12,12 @@ import { buildMangaListHref } from '@/components/manga-pagination';
 import { StructuredData } from '@/components/structured-data';
 import { FeedAdCard } from '@/components/feed-ad-card';
 import {
+  breadcrumbJsonLd,
+  collectionPageJsonLd,
   followOnlyRobots,
   indexableRobots,
   mangaRankTitle,
   pageSocialMetadata,
-  siteOrigin,
 } from '@/lib/seo';
 import {
   interleaveFeedAds,
@@ -167,7 +168,6 @@ export default async function MangaListPage({
       ? `「${q}」`
       : rankLabel || '漫画';
 
-  const siteUrl = siteOrigin();
   const canonicalPath = buildMangaCanonical({ page, q, tag, rank, withinRange });
 
   const siteTitle = (await getSiteSeo().catch(() => ({ title: 'AnimeStream' }))).title || 'AnimeStream';
@@ -175,17 +175,42 @@ export default async function MangaListPage({
   return (
     <div className="page-shell max-w-6xl py-8 sm:py-12 pb-20">
       <StructuredData
-        data={{
-          '@context': 'https://schema.org',
-          '@type': 'CollectionPage',
+        data={collectionPageJsonLd({
           name: `${heading} · ${siteTitle}`,
           description: tag
-            ? `漫画标签「${tag}」${rankLabel ? `（${rankLabel}）` : ''}`
+            ? `${siteTitle} 漫画标签「${tag}」${rankLabel ? `（${rankLabel}）` : ''}下的已发布漫画目录。`
             : rankLabel
               ? `${siteTitle} ${rankLabel}热门已发布漫画目录。`
               : `${siteTitle} 已发布漫画目录。`,
-          url: `${siteUrl}${canonicalPath}`,
-        }}
+          path: canonicalPath,
+          totalItems: data?.total,
+          pageOffset: ((data?.page ?? page) - 1) * MANGA_CATALOG_PAGE_SIZE,
+          items: data?.data.map((manga) => ({
+            name: manga.title,
+            path: `/manga/${manga.id}`,
+            image: manga.coverUrl,
+          })),
+        })}
+      />
+      <StructuredData
+        data={breadcrumbJsonLd(
+          tag
+            ? [
+                { name: '首页', path: '/' },
+                { name: '漫画', path: '/manga' },
+                { name: heading, path: canonicalPath },
+              ]
+            : rankLabel
+              ? [
+                  { name: '首页', path: '/' },
+                  { name: '漫画', path: '/manga' },
+                  { name: rankLabel, path: canonicalPath },
+                ]
+              : [
+                  { name: '首页', path: '/' },
+                  { name: '漫画', path: canonicalPath },
+                ],
+        )}
       />
       <header className="mb-8 border-b border-border pb-7 sm:mb-10 sm:pb-9">
         {tag ? <p className="font-meta mb-3">漫画标签</p> : null}

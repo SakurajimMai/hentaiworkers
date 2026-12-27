@@ -234,12 +234,18 @@ export class MariaDbCatalogRepository
           .where(activeCondition),
         // Same active-anime join as listTags(): a tag with no visible work renders noindex,
         // so submitting it would only earn "Submitted URL marked noindex" in Search Console.
+        // Group by tag to derive the latest active work timestamp for accurate <lastmod>.
         db
-          .selectDistinct({ id: tags.id, name: tags.name })
+          .select({
+            id: tags.id,
+            name: tags.name,
+            updatedAt: sql<string | null>`MAX(COALESCE(${animes.updatedAt}, ${animes.createdAt}))`,
+          })
           .from(tags)
           .innerJoin(animeTags, eq(tags.id, animeTags.tagId))
           .innerJoin(animes, eq(animeTags.animeId, animes.id))
           .where(activeAnimeCondition())
+          .groupBy(tags.id, tags.name)
           .orderBy(tags.name),
       ]);
       return { animes: animeRows, tags: tagRows };

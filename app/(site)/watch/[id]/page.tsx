@@ -20,7 +20,17 @@ import {
 import { getSystemSettingsService } from '@/lib/server/system';
 import { StructuredData } from '@/components/structured-data';
 import { MediaImage } from '@/components/media-image';
-import { absoluteMediaUrl, breadcrumbJsonLd, isoDate, pageOpenGraph, siteOrigin } from '@/lib/seo';
+import {
+  absoluteMediaUrl,
+  breadcrumbJsonLd,
+  buildAnimeSeoDescription,
+  cleanSeoText,
+  isoDate,
+  organizationEntityId,
+  pageSocialMetadata,
+  siteOrigin,
+  websiteEntityId,
+} from '@/lib/seo';
 import { formatCompactCount } from '@/lib/format-count';
 import { getCatalogQueryService } from '@/lib/server/catalog';
 
@@ -48,27 +58,41 @@ export async function generateMetadata({
   if (!Number.isFinite(id)) return { title: '作品不存在' };
   const anime = await getAnimeById(id);
   if (!anime) return { title: '作品不存在', robots: { index: false, follow: false } };
+  const seo = await getSiteSeo();
+  const title = cleanSeoText(anime.title) || anime.title;
   const visibleTags = filterDisplayTags(anime.tags);
-  const description = anime.description?.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim()
-    || `在线观看 ${anime.title}，支持播放进度同步与收藏。`;
+  const summary = buildAnimeSeoDescription({
+    title,
+    titleJapanese: anime.titleJapanese,
+    titleEnglish: anime.titleEnglish,
+    description: anime.description,
+    tags: visibleTags.map((tag) => tag.name),
+    releaseYear: anime.releaseYear,
+    releaseDate: anime.releaseDate,
+    siteName: seo.title,
+  });
+  const coverImage = absoluteMediaUrl(anime.cover);
+  const firstFanart = anime.fanart
+    ? absoluteMediaUrl(anime.fanart.split(',')[0]?.trim())
+    : undefined;
+  const socialImages = [coverImage, firstFanart]
+    .filter((url): url is string => Boolean(url))
+    .filter((url, index, arr) => arr.indexOf(url) === index)
+    .map((url) => ({ url, alt: title }));
   return {
-    title: anime.title,
-    description: description.slice(0, 160),
-    keywords: visibleTags.length ? visibleTags.map((tag) => tag.name) : undefined,
+    title,
+    description: summary.meta,
+    keywords: visibleTags.length ? visibleTags.map((tag) => cleanSeoText(tag.name)).filter(Boolean) : undefined,
     alternates: { canonical: `/watch/${id}` },
-    openGraph: pageOpenGraph({
-      siteName: (await getSiteSeo()).title,
-      title: anime.title,
-      description: description.slice(0, 160),
+    ...pageSocialMetadata({
+      siteName: seo.title,
+      siteSubtitle: seo.subtitle,
+      title,
+      description: summary.meta,
       type: 'video.other',
       url: `/watch/${id}`,
-      images: anime.cover ? [{ url: anime.cover, alt: anime.title }] : undefined,
+      images: socialImages.length > 0 ? socialImages : undefined,
     }),
-    twitter: {
-      card: 'summary_large_image',
-      title: anime.title,
-      description: description.slice(0, 160),
-    },
   };
 }
 
@@ -84,23 +108,49 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
   after(recordAnimeView(id));
 
   const user = await getIdentityService().getCurrentUser();
-  const [similar, favorited, progress, playerConfig, adsConfig] = await Promise.all([
+  const [similar, favorited, progress, playerConfig, adsConfig, seo] = await Promise.all([
     getSimilarAnimes(id),
     getFavoritesService().isFavorite(id),
     user ? getWatchProgressService().getMine(id) : Promise.resolve(null),
     getSystemSettingsService().getPublicPlayerConfig(),
     getSystemSettingsService().getPublicAdsConfig(),
+    getSiteSeo(),
   ]);
+  const siteTitle = seo.title || 'AnimeStream';
+  const displayTitle = cleanSeoText(anime.title) || anime.title;
+  const titleJapanese = cleanSeoText(anime.titleJapanese) || null;
+  const titleEnglish = cleanSeoText(anime.titleEnglish) || null;
   const fanartList = anime.fanart
     ? anime.fanart.split(',').map((u) => u.trim()).filter(Boolean)
     : [];
   const visibleTags = filterDisplayTags(anime.tags);
+  const tagNames = visibleTags.map((tag) => cleanSeoText(tag.name)).filter(Boolean);
+  const summary = buildAnimeSeoDescription({
+    title: displayTitle,
+    titleJapanese,
+    titleEnglish,
+    description: anime.description,
+    tags: tagNames,
+    releaseYear: anime.releaseYear,
+    releaseDate: anime.releaseDate,
+    siteName: siteTitle,
+  });
   // Same rule as the manga detail page: fall back to the catalog page holding this work.
   const catalogPage = await getCatalogQueryService().findCatalogPage(id, BROWSE_CATALOG_PAGE_SIZE);
   const catalogHref = catalogPage > 1 ? `/browse?page=${catalogPage}` : '/browse';
-  const watchUrl = `${siteOrigin()}/watch/${id}`;
+  const origin = siteOrigin();
+  const watchUrl = `${origin}/watch/${id}`;
   const videoUrl = absoluteMediaUrl(anime.videoUrl);
   const thumbnailUrl = absoluteMediaUrl(anime.cover);
+  const thumbnailUrls = [
+    thumbnailUrl,
+    ...fanartList.slice(0, 2).map((url) => absoluteMediaUrl(url)),
+  ]
+    .filter((url): url is string => Boolean(url))
+    .filter((url, index, arr) => arr.indexOf(url) === index);
+  const alternateNames = [titleJapanese, titleEnglish]
+    .filter((name): name is string => Boolean(name && name !== displayTitle))
+    .filter((name, index, arr) => arr.indexOf(name) === index);
 
   return (
     <div className="pb-20 sm:pb-24">
@@ -108,18 +158,34 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
         data={{
           '@context': 'https://schema.org',
           '@type': 'VideoObject',
-          name: anime.title,
-          alternateName: [anime.titleJapanese, anime.titleEnglish].filter(Boolean),
-          description: anime.description?.replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim() || `在线观看 ${anime.title}`,
-          thumbnailUrl: thumbnailUrl ? [thumbnailUrl] : undefined,
+          name: displayTitle,
+          ...(alternateNames.length > 0 ? { alternateName: alternateNames } : {}),
+          description: summary.full,
+          thumbnailUrl: thumbnailUrls.length > 0 ? thumbnailUrls : undefined,
           // Google requires contentUrl or embedUrl for video results; the page itself is not an embed.
           contentUrl: videoUrl,
-          uploadDate: isoDate(anime.createdAt),
-          dateModified: isoDate(anime.updatedAt),
+          datePublished: isoDate(anime.releaseDate) ?? isoDate(anime.createdAt),
+          uploadDate: isoDate(anime.createdAt) ?? isoDate(anime.updatedAt),
+          dateModified: isoDate(anime.updatedAt ?? anime.createdAt),
           url: watchUrl,
           inLanguage: 'ja',
           isFamilyFriendly: false,
-          keywords: visibleTags.length ? visibleTags.map((tag) => tag.name).join(', ') : undefined,
+          genre: tagNames.length > 0 ? tagNames.slice(0, 10) : undefined,
+          keywords: tagNames.length > 0 ? tagNames.join(', ') : undefined,
+          isPartOf: { '@id': websiteEntityId(origin) },
+          publisher: {
+            '@type': 'Organization',
+            '@id': organizationEntityId(origin),
+            name: siteTitle,
+            logo: {
+              '@type': 'ImageObject',
+              url: `${origin}/brand/animestream-icon-512.png`,
+            },
+          },
+          potentialAction: {
+            '@type': 'WatchAction',
+            target: watchUrl,
+          },
           interactionStatistic: anime.viewCount != null
             ? {
                 '@type': 'InteractionCounter',
@@ -133,7 +199,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
         data={breadcrumbJsonLd([
           { name: '首页', path: '/' },
           { name: '里番', path: '/browse' },
-          { name: anime.title, path: `/watch/${id}` },
+          { name: displayTitle, path: `/watch/${id}` },
         ])}
       />
       <div className="page-shell py-5 sm:py-8">
@@ -182,10 +248,10 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
           <div className="lg:col-span-2 space-y-8">
             <div className="space-y-3">
               <p className="font-meta">Now playing</p>
-              <h1 className="section-title text-2xl sm:text-3xl text-ink">{anime.title}</h1>
+              <h1 className="section-title text-2xl sm:text-3xl text-ink">{displayTitle}</h1>
               <div className="flex flex-wrap gap-x-3 font-ui text-sm text-soft">
-                {anime.titleJapanese && <span>{anime.titleJapanese}</span>}
-                {anime.titleEnglish && <span>{anime.titleEnglish}</span>}
+                {titleJapanese && <span>{titleJapanese}</span>}
+                {titleEnglish && <span>{titleEnglish}</span>}
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <FavoriteButton
@@ -211,9 +277,9 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
             <section className="border-t border-border pt-6">
               <h2 className="font-meta mb-3">简介</h2>
               <p className="font-ui text-[14px] leading-[1.7] text-foreground/90 whitespace-pre-line max-w-prose">
-                {anime.description
+                {anime.description?.trim()
                   ? anime.description.replace(/\\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-                  : '暂无简介'}
+                  : summary.full}
               </p>
             </section>
 

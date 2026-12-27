@@ -90,7 +90,7 @@ export function buildPaginationHref(
  * `utm_*` or `fbclid`) is dropped: pagination links are crawlable, so echoing stray params would
  * publish a parallel set of paginated URLs that disagree with the canonical.
  */
-export const LISTING_PARAMS = ['tag', 'sort', 'search', 'q', 'rank'] as const;
+export const LISTING_PARAMS = ['search', 'q', 'tag', 'sort', 'rank'] as const;
 
 export function buildListingPaginationHref(
   pathname: string,
@@ -98,17 +98,18 @@ export function buildListingPaginationHref(
   page: number,
   keepParams: readonly string[] = LISTING_PARAMS,
 ): string {
-  const params = new URLSearchParams();
+  const parts: string[] = [];
   for (const key of keepParams) {
     const value = currentQuery[key];
     if (value === undefined) continue;
     const values = typeof value === 'string' ? [value] : value;
     for (const item of values) {
-      if (item) params.append(key, item);
+      if (item) parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(item)}`);
     }
   }
   const normalizedPage = positiveInteger(page, 1);
-  if (normalizedPage > 1) params.set('page', String(normalizedPage));
-  const query = params.toString();
-  return query ? `${pathname}?${query}` : pathname;
+  if (normalizedPage > 1) {
+    parts.push(`page=${encodeURIComponent(String(normalizedPage))}`);
+  }
+  return parts.length ? `${pathname}?${parts.join('&')}` : pathname;
 }

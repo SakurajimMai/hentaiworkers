@@ -172,15 +172,28 @@ export class InMemoryCatalogRepository implements CatalogReadRepository {
   }
 
   async getSitemapData(): Promise<SitemapData> {
-    const animes = [...this.animes.values()]
-      .filter((row) => isActiveRow(row.isActive))
-      .map((row) => ({
-        id: row.id,
-        createdAt: row.createdAt ?? null,
-        updatedAt: row.updatedAt ?? null,
-        cover: row.cover ?? null,
-      }));
-    const tags = await this.listTags();
+    const activeRows = [...this.animes.values()].filter((row) => isActiveRow(row.isActive));
+    const animes = activeRows.map((row) => ({
+      id: row.id,
+      createdAt: row.createdAt ?? null,
+      updatedAt: row.updatedAt ?? null,
+      cover: row.cover ?? null,
+    }));
+    const latestByTag = new Map<number, string>();
+    for (const row of activeRows) {
+      const stamp = row.updatedAt ?? row.createdAt ?? null;
+      if (!stamp) continue;
+      for (const tagId of row.tagIds ?? []) {
+        const prev = latestByTag.get(tagId);
+        if (!prev || stamp.localeCompare(prev) > 0) {
+          latestByTag.set(tagId, stamp);
+        }
+      }
+    }
+    const tags = (await this.listTags()).map((tag) => ({
+      ...tag,
+      updatedAt: latestByTag.get(tag.id) ?? null,
+    }));
     return { animes, tags };
   }
 

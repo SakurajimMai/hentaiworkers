@@ -19,6 +19,7 @@ export type SitemapAnime = {
 export type SitemapTag = {
   id: number;
   name: string;
+  updatedAt?: string | Date | null;
 };
 
 export type SitemapManga = {
@@ -67,15 +68,36 @@ export function normalizeSitemapBaseUrl(baseUrl: string) {
 
 function validDate(value: string | Date | null | undefined): Date | undefined {
   if (!value) return undefined;
-  const date = value instanceof Date ? value : new Date(value);
+  const normalized =
+    typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value.trim())
+      ? `${value.trim().replace(' ', 'T')}Z`
+      : value;
+  const date = normalized instanceof Date ? normalized : new Date(normalized);
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 const SCRAPER_JUNK_TAG_TOKENS = new Set(['add', 'remove']);
+const SCRAPER_COLLISION_TAG_SUFFIX = /^(.+?)\s+\(\d+\)$/u;
 
 export function isScraperJunkTagName(value: string | null | undefined): boolean {
   const normalized = (value ?? '').trim().toLowerCase();
   return !normalized || SCRAPER_JUNK_TAG_TOKENS.has(normalized);
+}
+
+/**
+ * Historical scraper imports created numbered collision tags such as `1080p (1)` or `JK (3)`
+ * alongside the real tag. Return the clean base tag name when a numbered suffix is present.
+ */
+export function extractScraperCollisionBaseTagName(value: string | null | undefined): string | null {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed) return null;
+  const match = SCRAPER_COLLISION_TAG_SUFFIX.exec(trimmed);
+  const base = match?.[1]?.trim() ?? '';
+  return base || null;
+}
+
+export function isScraperCollisionTagName(value: string | null | undefined): boolean {
+  return extractScraperCollisionBaseTagName(value) !== null;
 }
 
 function encodeRfc3986Part(part: string): string {
@@ -162,10 +184,11 @@ export function buildMangaSitemap(baseUrl: string, mangas: readonly SitemapManga
 export function buildTagSitemap(baseUrl: string, tags: readonly SitemapTag[]): SitemapUrl[] {
   const base = normalizeSitemapBaseUrl(baseUrl);
   return tags
-    .filter((tag) => !isScraperJunkTagName(tag.name))
+    .filter((tag) => !isScraperJunkTagName(tag.name) && !isScraperCollisionTagName(tag.name))
     .map((tag) => ({
       // Single query param keeps the XML loc free of raw `&`.
       url: `${base}/browse?tag=${tag.id}`,
+      lastModified: validDate(tag.updatedAt),
       changeFrequency: 'weekly',
       priority: 0.6,
     }));

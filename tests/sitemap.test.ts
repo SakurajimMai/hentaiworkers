@@ -11,6 +11,8 @@ import {
   buildSitemapSections,
   buildTagSitemap,
   chunkSitemapEntries,
+  extractScraperCollisionBaseTagName,
+  isScraperCollisionTagName,
   isScraperJunkTagName,
   normalizeHttpImageUrl,
   parseSitemapSectionName,
@@ -234,4 +236,22 @@ test('scraper button tokens (add, remove) are filtered out of tag and manga-tag 
     mangaTags: ['ADD', 'remove'],
   });
   assert.deepEqual(junkOnlyIndex.map((entry) => entry.url), ['https://www.ixacg.de/sitemaps/pages.xml']);
+});
+
+test('numbered scraper collision tags like 1080p (1) are excluded from tag sitemaps while clean tags carry UTC lastmod', () => {
+  assert.equal(extractScraperCollisionBaseTagName('1080p (1)'), '1080p');
+  assert.equal(extractScraperCollisionBaseTagName(' JK (3) '), 'JK');
+  assert.equal(extractScraperCollisionBaseTagName('1080p'), null);
+  assert.equal(isScraperCollisionTagName('人妻 (2)'), true);
+  assert.equal(isScraperCollisionTagName('人妻'), false);
+
+  const tagEntries = buildTagSitemap('https://www.ixacg.de', [
+    { id: 152, name: '1080p', updatedAt: '2026-12-01 13:07:26' },
+    { id: 925, name: '1080p (1)', updatedAt: '2026-12-02 00:00:00' },
+    { id: 1113, name: '1080p (2)', updatedAt: '2026-12-03 00:00:00' },
+    { id: 966, name: 'JK (1)', updatedAt: '2026-12-04 00:00:00' },
+  ]);
+  assert.equal(tagEntries.length, 1);
+  assert.equal(tagEntries[0].url, 'https://www.ixacg.de/browse?tag=152');
+  assert.equal(tagEntries[0].lastModified?.toISOString(), '2026-12-01T13:07:26.000Z');
 });

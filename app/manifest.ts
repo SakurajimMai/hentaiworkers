@@ -1,10 +1,22 @@
 import type { MetadataRoute } from 'next';
+import { getSiteSeo } from '@/lib/server/site-metadata';
 
-export default function manifest(): MetadataRoute.Manifest {
-  return {
-    name: 'AnimeStream',
-    short_name: 'AnimeStream',
+export const dynamic = 'force-dynamic';
+
+export default async function manifest(): Promise<MetadataRoute.Manifest> {
+  const seo = await getSiteSeo().catch(() => ({
+    title: 'AnimeStream',
+    subtitle: '里番与漫画',
     description: '里番视频与漫画内容在线浏览',
+  }));
+  const title = seo.title?.trim() || 'AnimeStream';
+  const description = seo.description?.trim() || '里番视频与漫画内容在线浏览';
+
+  return {
+    name: title,
+    short_name: title.slice(0, 24),
+    description,
+    lang: 'zh-CN',
     start_url: '/',
     scope: '/',
     display: 'standalone',

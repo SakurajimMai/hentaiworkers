@@ -27,7 +27,11 @@ const nextConfig: NextConfig = {
       },
       {
         source: '/llms.txt',
-        headers: [{ key: 'Cache-Control', value: 'public, max-age=300, s-maxage=900' }],
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600' }],
+      },
+      {
+        source: '/llms-full.txt',
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600' }],
       },
     ];
   },

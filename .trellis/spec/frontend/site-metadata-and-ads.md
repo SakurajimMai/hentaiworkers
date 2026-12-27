@@ -72,19 +72,44 @@
 - Run `npm run test:ads:browser` and `npm run test:meta:browser` when changing these contracts.
   Inspect screenshots and verify mobile/desktop field geometry as well as HTML assertions.
 
-# Search Engine Indexing
+# Search Engine Indexing & AI / GEO Readiness
 
+- `middleware.ts` runs `resolveCanonicalOriginRedirect` (`lib/server/seo/canonical-origin.ts`)
+  before route handling: when `SITE_URL` is an HTTPS public domain, requests arriving on the
+  apex/`www` sibling host or with an explicit `CF-Visitor: {"scheme":"http"}` /
+  `X-Forwarded-Proto: http` header redirect (`301` for `GET`/`HEAD`, `308` otherwise) to
+  `SITE_URL`. Missing proxy scheme headers never trigger protocol redirects (preventing plain-HTTP
+  upstream proxy loops), and health probes (`/api/live`, `/api/ready`, `/api/health`) plus local
+  or unrelated hosts bypass redirection.
 - `/sitemap.xml` is an index; sections are chunked under `/sitemaps/{pages,animes-N,mangas-N,tags-N,
   manga-tags-N}.xml` at most 10,000 URLs each with cover `<image:image>` entries. Keep builders in
   `lib/sitemap.ts` pure and covered by `tests/sitemap.test.ts`; the routes only load the cached
   source and render. `check:legacy` requires both route files.
+- `buildTagSitemap` excludes scraper button tokens (`add`, `remove`) and numbered scraper collision
+  duplicates (`/\s+\(\d+\)$/u`, e.g. `1080p (1)`, `JK (3)`), and emits `<lastmod>` derived from the
+  latest active work timestamp in each tag (`MAX(COALESCE(updated_at, created_at))`, parsed as UTC).
+  On `/browse?tag=ID`, numbered collision tags remain viewable for users with `noindex, follow` and
+  canonicalise onto the clean base tag (`/browse?tag=BASE_ID`) when one exists.
 - Only curated manga tags (`manga.curatedTags`) are indexable `/manga?tag=` pages and sitemap entries;
   other manga tag pages, search pages and reader pages stay `noindex, follow`. Paginated listings
   canonicalise to themselves; `/browse?tag=ID` resolves the tag name server-side and unknown ids are
-  `noindex`. Pagination must render real anchors.
-- Detail pages use `pageOpenGraph` (site name + locale), `BreadcrumbList`, ISO dates and
-  `contentUrl` for videos. The root layout sets `rating: adult`, `max-image-preview: large` and a
-  preconnect to the image host.
+  `noindex`. Pagination must render real anchors whose parameter order (`search, q, tag, sort, rank`
+  followed by `page`) and `%20` `encodeURIComponent` encoding match `buildBrowseHref` and
+  `buildMangaListHref` byte-for-byte.
+- Detail pages trim raw DB titles/authors, use `pageSocialMetadata` (matching Open Graph + Twitter
+  cards with RFC 3986 media URLs and fallback `/opengraph-image`), synthesize factual entity-rich
+  descriptions (`buildAnimeSeoDescription`, `buildMangaSeoDescription`) whenever DB synopses are
+  absent or thin, and connect Schema.org JSON-LD into one site entity graph (`Organization`
+  `/#organization` + `WebSite` `/#website` on `/`, `CollectionPage` + `ItemList` + `BreadcrumbList`
+  on `/browse` and `/manga`, `VideoObject` + `BreadcrumbList` on `/watch/{id}`, `Book` /
+  `GraphicNovel` + `Chapter` + `BreadcrumbList` on `/manga/{id}`, `WebPage` + `BreadcrumbList` on
+  `/privacy` and `/terms`). The root layout sets `rating: adult`, `max-image-preview: large`, and
+  `<link rel="alternate" type="text/plain">` links for `/llms.txt` and `/llms-full.txt`.
+- AI search / GEO: `app/robots.ts` welcomes major AI search and citation crawlers
+  (`AI_CRAWLER_USER_AGENTS`, keeping `disallow` strictly synced with `ROBOTS_DISALLOW_PATHS`).
+  `/llms.txt` and `/llms-full.txt` (`lib/server/seo/llms-content.ts`) serve bilingual Chinese +
+  English guidance and `StaleReadCache`-backed catalog highlights without opening DB pools under
+  `node --test`.
 - IndexNow: key lives in `site.indexNowKey`, served at `/indexnow/{key}.txt`; content mutations call
   `notifyIndexNow` inside `after()` and never throw. Keep `buildIndexNowPayload` same-origin only.
 

@@ -1,5 +1,6 @@
 import { getSiteSeo } from '@/lib/server/site-metadata';
 import { siteSeoTitle } from '@/lib/site-seo';
+import { homeEntityGraphJsonLd, pageSocialMetadata } from '@/lib/seo';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { AnimeCard } from '@/components/AnimeCard';
@@ -39,9 +40,20 @@ import type { Metadata } from 'next';
 
 export const dynamic = 'force-dynamic';
 
-export const metadata: Metadata = {
-  alternates: { canonical: '/' },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const seo = await getSiteSeo();
+  const title = siteSeoTitle(seo);
+  return {
+    alternates: { canonical: '/' },
+    ...pageSocialMetadata({
+      title,
+      siteName: seo.title,
+      siteSubtitle: seo.subtitle,
+      description: seo.description,
+      url: '/',
+    }),
+  };
+}
 
 const heroAnimeCache = createPublicReadCache<Awaited<ReturnType<typeof getAnimeById>>>(64);
 
@@ -70,6 +82,7 @@ export default async function HomePage() {
   let error: string | null = null;
   let feedSlots: FeedAdSlot[] = [];
   let homeBanner = { desktopHtml: '', mobileHtml: '' };
+  let telegramUrl = '';
 
   try {
     const user = await getIdentityService().getCurrentUser();
@@ -90,6 +103,7 @@ export default async function HomePage() {
     latest = lat.data;
     mangas = mangaData;
     heroIntervalSeconds = system.hero.intervalSeconds;
+    telegramUrl = system.site.telegramUrl;
     const publicAds = toPublicAdsConfig(system);
     feedSlots = withSmartlinkFallback(publicAds.feedSlots, publicAds.smartlinkUrl);
     homeBanner = publicAds.banners.home;
@@ -166,19 +180,13 @@ export default async function HomePage() {
   return (
     <div className="pb-20 sm:pb-24">
       <StructuredData
-        data={{
-          '@context': 'https://schema.org',
-          '@type': 'WebSite',
-          name: seo.title,
+        data={homeEntityGraphJsonLd({
+          siteUrl,
+          title: seo.title,
+          subtitle: seo.subtitle,
           description: seo.description,
-          url: siteUrl,
-          inLanguage: 'zh-CN',
-          potentialAction: {
-            '@type': 'SearchAction',
-            target: `${siteUrl}/search?q={search_term_string}`,
-            'query-input': 'required name=search_term_string',
-          },
-        }}
+          telegramUrl,
+        })}
       />
       <div className="page-shell pt-3 sm:pt-4">
         <h1 className="sr-only">{siteSeoTitle(seo)}</h1>

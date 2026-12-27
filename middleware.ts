@@ -5,6 +5,7 @@ import {
   isAdminSessionCookie,
   type SessionData,
 } from '@/lib/server/identity/session-config';
+import { resolveCanonicalOriginRedirect } from '@/lib/server/seo/canonical-origin';
 
 /**
  * The console is not advertised. Without an admin session every /admin and /api/admin path answers
@@ -19,8 +20,25 @@ function hidden(req: NextRequest, api: boolean): NextResponse {
   return NextResponse.rewrite(new URL('/404', req.url));
 }
 
+function isAdminPath(pathname: string): boolean {
+  return (
+    pathname === '/admin'
+    || pathname.startsWith('/admin/')
+    || pathname === '/api/admin'
+    || pathname.startsWith('/api/admin/')
+  );
+}
+
 export async function middleware(req: NextRequest) {
-  const api = req.nextUrl.pathname.startsWith('/api/admin/');
+  const canonicalRedirect = resolveCanonicalOriginRedirect(req);
+  if (canonicalRedirect) return canonicalRedirect;
+
+  const { pathname } = req.nextUrl;
+  if (!isAdminPath(pathname)) {
+    return NextResponse.next();
+  }
+
+  const api = pathname === '/api/admin' || pathname.startsWith('/api/admin/');
   try {
     const res = NextResponse.next();
     const session = await getIronSession<SessionData>(req, res, createSessionOptions(process.env));
@@ -32,5 +50,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/admin/:path*', '/api/admin/:path*'],
+  matcher: ['/((?!_next/static|_next/image|favicon\\.ico|brand/|api/live$|api/ready$|api/health$).*)'],
 };

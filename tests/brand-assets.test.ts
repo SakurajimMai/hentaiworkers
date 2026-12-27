@@ -71,8 +71,8 @@ function webpSize(relativePath: string) {
   assert.fail(`${relativePath} does not contain a supported WebP image chunk`);
 }
 
-test('web install surfaces use the shared AnimeStream brand mark', () => {
-  const manifest = createManifest();
+test('web install surfaces use the shared AnimeStream brand mark', async () => {
+  const manifest = await createManifest();
   assert.equal(manifest.name, 'AnimeStream');
   assert.equal(manifest.short_name, 'AnimeStream');
   assert.equal(manifest.start_url, '/');

@@ -13,7 +13,17 @@ import { AspectRatio } from '@/components/ui/aspect-ratio';
 import { HistoryBackLink } from '@/components/history-back-link';
 import { IconArrowLeft, IconPlay } from '@/components/icons';
 import { StructuredData } from '@/components/structured-data';
-import { absoluteMediaUrl, breadcrumbJsonLd, isoDate, pageOpenGraph, siteOrigin } from '@/lib/seo';
+import {
+  absoluteMediaUrl,
+  breadcrumbJsonLd,
+  buildMangaSeoDescription,
+  cleanSeoText,
+  isoDate,
+  organizationEntityId,
+  pageSocialMetadata,
+  siteOrigin,
+  websiteEntityId,
+} from '@/lib/seo';
 import { getIdentityService } from '@/lib/server/identity';
 import { isMangaFavorite } from '@/lib/server/manga-favorites';
 import { getMangaProgressForCurrentUser } from '@/lib/server/manga-progress';
@@ -40,27 +50,34 @@ export async function generateMetadata({
   if (!(await isMangaEnabled())) return { title: '漫画未开放', robots: { index: false, follow: false } };
   const manga = await getManga(slug);
   if (!manga) return { title: '漫画不存在', robots: { index: false, follow: false } };
-  const description = manga.description?.replace(/\s+/g, ' ').trim()
-    || `阅读 ${manga.title}，共 P${manga.pageCount}。`;
+  const seo = await getSiteSeo();
+  const title = cleanSeoText(manga.title) || manga.title;
+  const author = cleanSeoText(manga.author) || undefined;
+  const summary = buildMangaSeoDescription({
+    title,
+    description: manga.description,
+    author,
+    tags: manga.tags,
+    chapterCount: manga.chapters.length || manga.chapterCount,
+    pageCount: manga.pageCount,
+    siteName: seo.title,
+  });
+  const coverImage = absoluteMediaUrl(manga.coverUrl);
   return {
-    title: manga.title,
-    description: description.slice(0, 160),
-    authors: manga.author ? [{ name: manga.author }] : undefined,
+    title,
+    description: summary.meta,
+    authors: author ? [{ name: author }] : undefined,
     keywords: manga.tags.length ? manga.tags : undefined,
     alternates: { canonical: `/manga/${manga.id}` },
-    openGraph: pageOpenGraph({
-      siteName: (await getSiteSeo()).title,
-      title: manga.title,
-      description: description.slice(0, 160),
+    ...pageSocialMetadata({
+      siteName: seo.title,
+      siteSubtitle: seo.subtitle,
+      title,
+      description: summary.meta,
       type: 'article',
       url: `/manga/${manga.id}`,
-      images: manga.coverUrl ? [{ url: manga.coverUrl, alt: manga.title }] : undefined,
+      images: coverImage ? [{ url: coverImage, alt: title }] : undefined,
     }),
-    twitter: {
-      card: 'summary_large_image',
-      title: manga.title,
-      description: description.slice(0, 160),
-    },
   };
 }
 
@@ -111,6 +128,18 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
   }
 
   const siteTitle = (await getSiteSeo().catch(() => ({ title: 'AnimeStream' }))).title || 'AnimeStream';
+  const displayTitle = cleanSeoText(manga.title) || manga.title;
+  const displayAuthor = cleanSeoText(manga.author) || null;
+  const origin = siteOrigin();
+  const summary = buildMangaSeoDescription({
+    title: displayTitle,
+    description: manga.description,
+    author: displayAuthor,
+    tags: manga.tags,
+    chapterCount: manga.chapters.length || manga.chapterCount,
+    pageCount: manga.pageCount,
+    siteName: siteTitle,
+  });
 
   return (
     <div className="page-shell py-7 sm:py-11 pb-20">
@@ -118,25 +147,46 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
         data={{
           '@context': 'https://schema.org',
           '@type': 'Book',
-          name: manga.title,
-          description: manga.description || undefined,
+          name: displayTitle,
+          description: summary.full,
           image: absoluteMediaUrl(manga.coverUrl),
-          numberOfPages: manga.pageCount,
-          url: `${siteOrigin()}/manga/${manga.id}`,
-          author: manga.author ? { '@type': 'Person', name: manga.author } : undefined,
+          numberOfPages: manga.pageCount > 0 ? manga.pageCount : undefined,
+          url: `${origin}/manga/${manga.id}`,
+          author: displayAuthor ? { '@type': 'Person', name: displayAuthor } : undefined,
+          publisher: {
+            '@type': 'Organization',
+            '@id': organizationEntityId(origin),
+            name: siteTitle,
+          },
+          genre: manga.tags.length ? manga.tags.slice(0, 10) : undefined,
           keywords: manga.tags.length ? manga.tags.join(', ') : undefined,
           dateModified: isoDate(manga.updatedAt),
           inLanguage: 'zh-CN',
           isFamilyFriendly: false,
           bookFormat: 'https://schema.org/GraphicNovel',
-          isPartOf: { '@type': 'CollectionPage', name: `${siteTitle} 漫画目录`, url: `${siteOrigin()}/manga` },
+          isPartOf: {
+            '@type': 'CollectionPage',
+            name: `${siteTitle} 漫画目录`,
+            url: `${origin}/manga`,
+            isPartOf: { '@id': websiteEntityId(origin) },
+          },
+          ...(manga.chapters.length > 1
+            ? {
+                hasPart: manga.chapters.slice(0, 50).map((chapter) => ({
+                  '@type': 'Chapter',
+                  position: chapter.number,
+                  name: mangaChapterLabel(chapter.number, chapter.title),
+                  ...(chapter.pageCount > 0 ? { numberOfPages: chapter.pageCount } : {}),
+                })),
+              }
+            : {}),
         }}
       />
       <StructuredData
         data={breadcrumbJsonLd([
           { name: '首页', path: '/' },
           { name: '漫画', path: '/manga' },
-          { name: manga.title, path: `/manga/${manga.id}` },
+          { name: displayTitle, path: `/manga/${manga.id}` },
         ])}
       />
       <HistoryBackLink href={catalogHref} className="link-soft mb-7 gap-1.5 font-ui text-[12px]">
@@ -162,9 +212,9 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
 
         <div className="min-w-0 self-center">
           <p className="font-meta mb-3">作品详情</p>
-          <h1 className="section-title max-w-3xl text-3xl text-ink sm:text-4xl lg:text-5xl">{manga.title}</h1>
-          {manga.author && (
-            <p className="mt-4 font-ui text-[13px] text-soft">作者：<span className="font-medium text-ink">{manga.author}</span></p>
+          <h1 className="section-title max-w-3xl text-3xl text-ink sm:text-4xl lg:text-5xl">{displayTitle}</h1>
+          {displayAuthor && (
+            <p className="mt-4 font-ui text-[13px] text-soft">作者：<span className="font-medium text-ink">{displayAuthor}</span></p>
           )}
           {manga.tags.length > 0 && (
             <div className="mt-4 flex flex-wrap gap-2" aria-label="漫画标签">
@@ -179,11 +229,9 @@ export default async function MangaDetailPage({ params }: { params: Params }) {
               ))}
             </div>
           )}
-          {manga.description && (
-            <p className="mt-5 max-w-2xl whitespace-pre-wrap font-ui text-[14px] leading-relaxed text-soft">
-              {manga.description}
-            </p>
-          )}
+          <p className="mt-5 max-w-2xl whitespace-pre-wrap font-ui text-[14px] leading-relaxed text-soft">
+            {manga.description?.trim() ? manga.description.trim() : summary.full}
+          </p>
           <div className="mt-7 flex flex-wrap items-center gap-x-7 gap-y-3 border-y border-border py-4">
             <div>
               <p className="font-meta text-[10px]">内容</p>

@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { pageSocialMetadata } from '@/lib/seo';
+import { StructuredData } from '@/components/structured-data';
+import { breadcrumbJsonLd, pageSocialMetadata, webPageJsonLd } from '@/lib/seo';
 import { getSiteSeo } from '@/lib/server/site-metadata';
 
 const PAGE_TITLE = '隐私说明';
@@ -25,6 +26,19 @@ export async function generateMetadata(): Promise<Metadata> {
 export default function PrivacyPage() {
   return (
     <div className="page-shell py-12 sm:py-16 pb-20">
+      <StructuredData
+        data={webPageJsonLd({
+          name: PAGE_TITLE,
+          description: PAGE_DESCRIPTION,
+          path: '/privacy',
+        })}
+      />
+      <StructuredData
+        data={breadcrumbJsonLd([
+          { name: '首页', path: '/' },
+          { name: PAGE_TITLE, path: '/privacy' },
+        ])}
+      />
       <div className="max-w-2xl">
         <h1 className="section-title text-3xl sm:text-4xl text-ink">隐私说明</h1>
         <p className="mt-3 font-ui text-sm text-soft leading-relaxed">

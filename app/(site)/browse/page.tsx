@@ -9,13 +9,20 @@ import { Pagination } from '@/components/pagination';
 import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, listTags, type SortType } from '@/lib/anime-service';
 import { StructuredData } from '@/components/structured-data';
 import {
+  breadcrumbJsonLd,
   buildBrowseCanonicalPath,
   buildBrowseHref,
+  cleanSeoText,
+  collectionPageJsonLd,
   followOnlyRobots,
   indexableRobots,
   pageSocialMetadata,
-  siteOrigin,
 } from '@/lib/seo';
+import {
+  extractScraperCollisionBaseTagName,
+  isScraperCollisionTagName,
+  isScraperJunkTagName,
+} from '@/lib/sitemap';
 import {
   interleaveFeedAds,
   withSmartlinkFallback,
@@ -33,18 +40,52 @@ function parseTagId(sp: BrowseSearchParams): number | undefined {
   return Number.isFinite(id) && id > 0 ? id : undefined;
 }
 
+type ResolvedBrowseTag = Readonly<{
+  name: string;
+  isJunk: boolean;
+  isCollision: boolean;
+  canonicalTagId?: number;
+}>;
+
 /**
  * Resolve the human name from the id alone. `?tagName=` is never trusted: it decides the title,
  * the description and the JSON-LD, so honouring it would let any URL mint an indexable page for a
- * tag that does not exist. `cache` keeps metadata and the page body to a single lookup per request.
+ * tag that does not exist. Numbered scraper duplicates such as `1080p (1)` remain viewable for
+ * users but canonicalise onto the primary tag (`1080p`) and stay `noindex, follow`.
  */
-const resolveTagName = cache(async (tagId: number | undefined): Promise<string> => {
-  if (!tagId) return '';
+const resolveTagInfo = cache(async (tagId: number | undefined): Promise<ResolvedBrowseTag | null> => {
+  if (!tagId) return null;
   try {
-    return (await listTags()).find((tag) => tag.id === tagId)?.name ?? '';
+    const allTags = await listTags();
+    const matched = allTags.find((tag) => tag.id === tagId);
+    if (!matched) return null;
+    const trimmedName = cleanSeoText(matched.name);
+    if (isScraperJunkTagName(trimmedName)) {
+      return { name: '', isJunk: true, isCollision: false };
+    }
+    const baseName = extractScraperCollisionBaseTagName(trimmedName);
+    if (baseName) {
+      const baseTag = allTags.find(
+        (candidate) =>
+          !isScraperCollisionTagName(candidate.name)
+          && cleanSeoText(candidate.name).toLowerCase() === baseName.toLowerCase(),
+      );
+      return {
+        name: trimmedName,
+        isJunk: false,
+        isCollision: true,
+        canonicalTagId: baseTag?.id,
+      };
+    }
+    return {
+      name: trimmedName,
+      isJunk: false,
+      isCollision: false,
+      canonicalTagId: matched.id,
+    };
   } catch (error) {
-    console.error('resolveTagName failed', error);
-    return '';
+    console.error('resolveTagInfo failed', error);
+    return null;
   }
 });
 
@@ -66,8 +107,10 @@ export async function generateMetadata({
   const sp = await searchParams;
   const search = typeof sp.search === 'string' ? sp.search.trim() : '';
   const tagId = parseTagId(sp);
-  const tag = await resolveTagName(tagId);
+  const tagInfo = await resolveTagInfo(tagId);
+  const tag = tagInfo && !tagInfo.isJunk ? tagInfo.name : '';
   const hasValidTag = Boolean(tagId && tag);
+  const isIndexableTag = Boolean(hasValidTag && !tagInfo?.isCollision);
   const sort: SortType = sp.sort === 'popular' ? 'popular' : 'latest';
   const popular = sort === 'popular';
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
@@ -99,13 +142,14 @@ export async function generateMetadata({
   const canonical = buildBrowseCanonicalPath({
     search,
     tagId,
-    hasValidTag,
+    canonicalTagId: hasValidTag ? tagInfo?.canonicalTagId : undefined,
+    hasValidTag: Boolean(hasValidTag && (!tagInfo?.isCollision || tagInfo.canonicalTagId)),
     sort,
     page,
     withinRange,
   });
-  // A tag id that no longer exists must not compete with the catalog page in the index.
-  const indexable = !search && (!tagId || hasValidTag) && withinRange;
+  // Unknown, junk, or numbered collision tags must not compete with canonical catalog/tag pages.
+  const indexable = !search && (!tagId || isIndexableTag) && withinRange;
   return {
     title,
     description,
@@ -131,7 +175,8 @@ export default async function BrowsePage({
   const page = Math.max(1, parseInt(String(sp.page || '1'), 10) || 1);
   const search = typeof sp.search === 'string' ? sp.search.trim() : '';
   const tagId = parseTagId(sp);
-  const tagName = (await resolveTagName(tagId)) || undefined;
+  const tagInfo = await resolveTagInfo(tagId);
+  const tagName = tagInfo && !tagInfo.isJunk ? tagInfo.name || undefined : undefined;
   const hasValidTag = Boolean(tagId && tagName);
   const sort: SortType = sp.sort === 'popular' ? 'popular' : 'latest';
 
@@ -159,7 +204,8 @@ export default async function BrowsePage({
   const canonicalPath = buildBrowseCanonicalPath({
     search,
     tagId,
-    hasValidTag,
+    canonicalTagId: hasValidTag ? tagInfo?.canonicalTagId : undefined,
+    hasValidTag: Boolean(hasValidTag && (!tagInfo?.isCollision || tagInfo.canonicalTagId)),
     sort,
     page,
     withinRange,
@@ -190,15 +236,36 @@ export default async function BrowsePage({
     <div className="pb-20 sm:pb-24">
       <div className="page-shell max-w-6xl pt-8 sm:pt-12">
         <StructuredData
-          data={{
-            '@context': 'https://schema.org',
-            '@type': 'CollectionPage',
+          data={collectionPageJsonLd({
             name: `${heading} · ${siteTitle}`,
             description: tagName
               ? `${siteTitle}「${tagName}」标签下的里番作品。`
-              : `${siteTitle} 里番视频目录，支持按标题、标签和热门程度浏览。`,
-            url: `${siteOrigin()}${canonicalPath}`,
-          }}
+              : sort === 'popular'
+                ? `${siteTitle} 里番片库热门作品排行目录。`
+                : `${siteTitle} 里番视频目录，支持按最新更新、热门程度和标签浏览。`,
+            path: canonicalPath,
+            totalItems: data?.pagination.total,
+            pageOffset: ((data?.pagination.page ?? page) - 1) * BROWSE_CATALOG_PAGE_SIZE,
+            items: data?.data.map((anime) => ({
+              name: anime.title,
+              path: `/watch/${anime.id}`,
+              image: anime.cover,
+            })),
+          })}
+        />
+        <StructuredData
+          data={breadcrumbJsonLd(
+            tagName && hasValidTag
+              ? [
+                  { name: '首页', path: '/' },
+                  { name: '里番', path: '/browse' },
+                  { name: tagName, path: canonicalPath },
+                ]
+              : [
+                  { name: '首页', path: '/' },
+                  { name: sort === 'popular' ? '热门里番' : '里番', path: canonicalPath },
+                ],
+          )}
         />
         <header className="mb-8 sm:mb-10 border-b border-border pb-6">
           <div className="flex flex-col sm:flex-row sm:items-end gap-5">

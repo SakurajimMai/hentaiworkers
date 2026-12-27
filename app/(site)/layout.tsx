@@ -62,6 +62,11 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
               <p className="font-ui text-[15px] font-semibold tracking-tight text-ink">
                 {siteTitle}
               </p>
+              {seo.description ? (
+                <p className="mt-2 font-ui text-[12px] leading-relaxed text-soft">
+                  {seo.description}
+                </p>
+              ) : null}
             </div>
             <div
               className={`grid grid-cols-2 gap-x-10 gap-y-6 font-ui text-[13px] ${

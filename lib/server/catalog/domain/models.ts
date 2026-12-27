@@ -80,6 +80,7 @@ export type SitemapAnime = Readonly<{
 export type SitemapTag = Readonly<{
   id: number;
   name: string;
+  updatedAt?: string | null;
 }>;
 
 export type SitemapData = Readonly<{
