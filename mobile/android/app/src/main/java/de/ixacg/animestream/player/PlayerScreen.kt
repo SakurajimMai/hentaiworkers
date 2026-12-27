@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
+import android.provider.Settings
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -269,6 +270,8 @@ private fun VideoStage(
     var controlsVisible by remember(url, instanceToken) { mutableStateOf(true) }
     var locked by remember(url, instanceToken) { mutableStateOf(false) }
     var scrubbing by remember(url, instanceToken) { mutableStateOf(false) }
+    var adjustingLevel by remember(url, instanceToken) { mutableStateOf(false) }
+    var levelOrigin by remember(url, instanceToken) { mutableFloatStateOf(BRIGHTNESS_FALLBACK) }
     var boosting by remember(url, instanceToken) { mutableStateOf(false) }
     var hud by remember(url, instanceToken) { mutableStateOf(PlayerHud.None) }
     var hudLevel by remember(url, instanceToken) { mutableFloatStateOf(0f) }
@@ -319,20 +322,57 @@ private fun VideoStage(
         }
     }
 
-    /** Screen brightness is a window override for this screen only; volume goes to the music stream. */
+    fun readCurrentBrightnessLevel(): Float {
+        val windowLevel = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f }
+        if (windowLevel != null) return windowLevel.coerceIn(0f, 1f)
+        val systemRaw =
+            runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            }.getOrDefault(-1)
+        return PlayerUiPolicy.normalizeSystemBrightness(systemRaw, BRIGHTNESS_FALLBACK)
+    }
+
+    fun readCurrentVolumeLevel(): Float {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 0f
+        return (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max).coerceIn(0f, 1f)
+    }
+
+    fun beginLevelAdjust(axis: PlayerUiPolicy.DragAxis) {
+        when (axis) {
+            PlayerUiPolicy.DragAxis.Brightness -> {
+                adjustingLevel = true
+                levelOrigin = readCurrentBrightnessLevel()
+                hudLevel = levelOrigin
+                hud = PlayerHud.Brightness
+            }
+            PlayerUiPolicy.DragAxis.Volume -> {
+                adjustingLevel = true
+                levelOrigin = readCurrentVolumeLevel()
+                hudLevel = levelOrigin
+                hud = PlayerHud.Volume
+            }
+            PlayerUiPolicy.DragAxis.Seek -> Unit
+        }
+    }
+
+    /**
+     * Screen brightness is a window override for this screen only; volume goes to the music stream.
+     * Levels are computed continuously from `levelOrigin + accumulatedDragPx` so integer stream steps
+     * (e.g. 0..15) never quantize small per-frame finger movements back to zero.
+     */
     fun applyLevel(
         axis: PlayerUiPolicy.DragAxis,
-        deltaPx: Float,
+        accumulatedDragPx: Float,
         viewportPx: Float,
     ) {
         if (viewportPx <= 0f) return
         when (axis) {
             PlayerUiPolicy.DragAxis.Brightness -> {
                 val host = activity ?: return
+                val next = PlayerUiPolicy.adjustLevel(levelOrigin, accumulatedDragPx, viewportPx)
                 val params = host.window.attributes
-                val currentLevel = params.screenBrightness.takeIf { it >= 0f } ?: BRIGHTNESS_FALLBACK
-                val next = PlayerUiPolicy.adjustLevel(currentLevel, deltaPx, viewportPx)
-                params.screenBrightness = next
+                params.screenBrightness = PlayerUiPolicy.windowBrightnessAttribute(next)
                 host.window.attributes = params
                 brightnessOverridden = true
                 hudLevel = next
@@ -341,14 +381,20 @@ private fun VideoStage(
             PlayerUiPolicy.DragAxis.Volume -> {
                 val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 if (max <= 0) return
-                val currentLevel = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
-                val next = PlayerUiPolicy.adjustLevel(currentLevel, deltaPx, viewportPx)
-                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (next * max).roundToInt(), 0)
+                val next = PlayerUiPolicy.adjustLevel(levelOrigin, accumulatedDragPx, viewportPx)
+                val targetIndex = PlayerUiPolicy.volumeIndexForLevel(next, max)
+                if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetIndex) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, 0)
+                }
                 hudLevel = next
                 hud = PlayerHud.Volume
             }
             PlayerUiPolicy.DragAxis.Seek -> Unit
         }
+    }
+
+    fun endLevelAdjust() {
+        adjustingLevel = false
     }
 
     // The resume point arrives after the title, so apply it only while playback is still at the
@@ -395,15 +441,15 @@ private fun VideoStage(
         }
     }
 
-    LaunchedEffect(controlsVisible, isPlaying, locked, scrubbing) {
-        if (controlsVisible && PlayerUiPolicy.shouldAutoHideControls(isPlaying, locked, scrubbing)) {
+    LaunchedEffect(controlsVisible, isPlaying, locked, scrubbing, adjustingLevel) {
+        if (controlsVisible && PlayerUiPolicy.shouldAutoHideControls(isPlaying, locked, scrubbing, adjustingLevel)) {
             delay(PlayerUiPolicy.CONTROLS_AUTO_HIDE_MS)
             controlsVisible = false
         }
     }
 
-    LaunchedEffect(hud, hudLevel) {
-        if (hud == PlayerHud.Brightness || hud == PlayerHud.Volume) {
+    LaunchedEffect(hud, hudLevel, adjustingLevel) {
+        if (!adjustingLevel && (hud == PlayerHud.Brightness || hud == PlayerHud.Volume)) {
             delay(900)
             hud = PlayerHud.None
         }
@@ -573,7 +619,9 @@ private fun VideoStage(
                 scrubbing = false
                 if (hud == PlayerHud.Seek) hud = PlayerHud.None
             },
-            onLevelDelta = { axis, deltaPx -> applyLevel(axis, deltaPx, heightPx) },
+            onLevelStart = { axis -> beginLevelAdjust(axis) },
+            onLevelDelta = { axis, accumulatedDragPx -> applyLevel(axis, accumulatedDragPx, heightPx) },
+            onLevelEnd = { endLevelAdjust() },
         )
 
         if (isBuffering && !scrubbing) {
@@ -901,6 +949,7 @@ private fun HudOverlay(
     modifier: Modifier = Modifier,
 ) {
     if (hud == PlayerHud.None) return
+    val clampedLevel = level.coerceIn(0f, 1f)
     Row(
         modifier =
             modifier
@@ -914,14 +963,35 @@ private fun HudOverlay(
             PlayerHud.Brightness -> Icon(Icons.Default.Brightness6, contentDescription = null, tint = ControlTint)
             PlayerHud.Volume ->
                 Icon(
-                    if (level <= 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    if (clampedLevel <= 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                     contentDescription = null,
                     tint = ControlTint,
                 )
             else -> Unit
         }
+        if (hud == PlayerHud.Brightness || hud == PlayerHud.Volume) {
+            Box(
+                modifier =
+                    Modifier
+                        .width(84.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x38FFFFFF)),
+            ) {
+                if (clampedLevel > 0f) {
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth(clampedLevel)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ControlAccent),
+                    )
+                }
+            }
+        }
         Text(
-            if (hud == PlayerHud.Seek) text else "${(level * 100).roundToInt()}%",
+            if (hud == PlayerHud.Seek) text else "${(clampedLevel * 100).roundToInt()}%",
             color = ControlTint,
             style = MaterialTheme.typography.titleMedium,
         )

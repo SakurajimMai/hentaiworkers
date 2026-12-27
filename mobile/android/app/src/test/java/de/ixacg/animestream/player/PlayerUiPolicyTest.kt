@@ -80,6 +80,38 @@ class PlayerUiPolicyTest {
     }
 
     @Test
+    fun `origin anchored accumulation advances integer volume steps smoothly across small touch frames`() {
+        val maxVolume = 15
+        val originLevel = 7f / maxVolume
+        val viewportPx = 1_080f
+        var accumulatedDragY = 0f
+        repeat(45) {
+            accumulatedDragY -= 4f
+        }
+        val level = PlayerUiPolicy.adjustLevel(originLevel, accumulatedDragY, viewportPx)
+        assertEquals(10, PlayerUiPolicy.volumeIndexForLevel(level, maxVolume))
+        assertEquals(0, PlayerUiPolicy.volumeIndexForLevel(-0.2f, maxVolume))
+        assertEquals(15, PlayerUiPolicy.volumeIndexForLevel(1.4f, maxVolume))
+        assertEquals(0, PlayerUiPolicy.volumeIndexForLevel(0.5f, 0))
+    }
+
+    @Test
+    fun `system brightness normalization window floor drag slop and edge guard protect gesture entry`() {
+        assertEquals(1f, PlayerUiPolicy.normalizeSystemBrightness(255), 0.0001f)
+        assertEquals(0f, PlayerUiPolicy.normalizeSystemBrightness(0), 0.0001f)
+        assertEquals(0.5f, PlayerUiPolicy.normalizeSystemBrightness(-1, fallback = 0.5f), 0.0001f)
+        assertEquals(0.01f, PlayerUiPolicy.windowBrightnessAttribute(0f), 0.0001f)
+        assertEquals(1f, PlayerUiPolicy.windowBrightnessAttribute(1.5f), 0.0001f)
+
+        assertFalse(PlayerUiPolicy.hasExceededDragSlop(dx = 3f, dy = -4f, slopPx = 12f))
+        assertTrue(PlayerUiPolicy.hasExceededDragSlop(dx = 2f, dy = -13f, slopPx = 12f))
+
+        assertTrue(PlayerUiPolicy.isInSystemBarEdge(y = 12f, height = 1_080f, edgeGuardPx = 40f))
+        assertTrue(PlayerUiPolicy.isInSystemBarEdge(y = 1_060f, height = 1_080f, edgeGuardPx = 40f))
+        assertFalse(PlayerUiPolicy.isInSystemBarEdge(y = 400f, height = 1_080f, edgeGuardPx = 40f))
+    }
+
+    @Test
     fun `speed cycles through the documented steps and renders compact labels`() {
         assertEquals(1.25f, PlayerUiPolicy.nextSpeed(1f), 0.0001f)
         assertEquals(1.5f, PlayerUiPolicy.nextSpeed(1.25f), 0.0001f)
@@ -108,6 +140,14 @@ class PlayerUiPolicyTest {
         assertFalse(PlayerUiPolicy.shouldAutoHideControls(isPlaying = false, locked = false, scrubbing = false))
         assertFalse(PlayerUiPolicy.shouldAutoHideControls(isPlaying = true, locked = true, scrubbing = false))
         assertFalse(PlayerUiPolicy.shouldAutoHideControls(isPlaying = true, locked = false, scrubbing = true))
+        assertFalse(
+            PlayerUiPolicy.shouldAutoHideControls(
+                isPlaying = true,
+                locked = false,
+                scrubbing = false,
+                adjustingLevel = true,
+            ),
+        )
     }
 
     @Test

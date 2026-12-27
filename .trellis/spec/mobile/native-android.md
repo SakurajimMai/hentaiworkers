@@ -77,11 +77,15 @@ scope, Docker image, production Compose services, and server-private imports.
   lifecycle pauses must neither display pause ads nor resume a user-paused video.
 - The player chrome is Compose, not Media3's `PlayerView` controller (`useController = false`), and
   its deterministic parts live in `PlayerUiPolicy` with JVM tests: seek clamping, time formatting,
-  double-tap thirds, drag-axis routing, the bounded scrub window, level adjustment, speed and fit
-  cycles, auto-hide, progress throttling, completion and resume. Chrome and overlays consume
-  `safeDrawing` insets; the video surface stays edge to edge. Gestures and controls must be inert
-  while a pre-roll or pause ad is on screen, and while the screen is locked only the unlock control
-  responds. Screen brightness is a per-screen override that must be released on disposal.
+  double-tap thirds, drag-axis routing with decision slop and immersive system-bar edge guard, the
+  bounded scrub window, origin-anchored continuous level adjustment (`levelOrigin + accumulatedDragPx`
+  so integer `STREAM_MUSIC` steps never quantize sub-step per-frame movement to zero, seeded from
+  `Settings.System.SCREEN_BRIGHTNESS` when no window override is active and clamped to a `0.01f`
+  window brightness floor), speed and fit cycles, auto-hide, progress throttling, completion and
+  resume. Chrome and overlays consume `safeDrawing` insets; the video surface stays edge to edge.
+  Gestures and controls must be inert while a pre-roll or pause ad is on screen, and while the
+  screen is locked only the unlock control responds. Screen brightness is a per-screen override
+  that must be released on disposal.
 - Playback reports the real position: throttled while playing plus once on pause and on disposal,
   with completion at 95%. Never write a synthetic one-second marker, because the site's history and
   continue-watching rows read these values. Resume applies a cloud position only while playback is

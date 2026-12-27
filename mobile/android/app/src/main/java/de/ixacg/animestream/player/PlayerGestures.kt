@@ -10,10 +10,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val BOOST_HOLD_MS = 600L
+private val SYSTEM_BAR_EDGE_GUARD = 20.dp
 
 /**
  * Recognises the player's touch vocabulary and reports it as intent. Deliberately knows nothing
@@ -34,10 +37,13 @@ internal fun PlayerGestureLayer(
     onScrubStart: () -> Unit,
     onScrubDelta: (Float) -> Unit,
     onScrubEnd: () -> Unit,
+    onLevelStart: (PlayerUiPolicy.DragAxis) -> Unit,
     onLevelDelta: (PlayerUiPolicy.DragAxis, Float) -> Unit,
+    onLevelEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val edgeGuardPx = with(LocalDensity.current) { SYSTEM_BAR_EDGE_GUARD.toPx() }
     val lockedState by rememberUpdatedState(locked)
     val toggleControls by rememberUpdatedState(onToggleControls)
     val zoneTap by rememberUpdatedState(onZoneTap)
@@ -45,7 +51,9 @@ internal fun PlayerGestureLayer(
     val scrubStart by rememberUpdatedState(onScrubStart)
     val scrubDelta by rememberUpdatedState(onScrubDelta)
     val scrubEnd by rememberUpdatedState(onScrubEnd)
+    val levelStart by rememberUpdatedState(onLevelStart)
     val levelDelta by rememberUpdatedState(onLevelDelta)
+    val levelEnd by rememberUpdatedState(onLevelEnd)
 
     Box(
         modifier =
@@ -81,34 +89,71 @@ internal fun PlayerGestureLayer(
                         },
                     )
                 }
-                .pointerInput(enabled, locked, widthPx, heightPx) {
+                .pointerInput(enabled, locked, widthPx, heightPx, edgeGuardPx) {
                     if (!enabled || locked) return@pointerInput
                     var axis = PlayerUiPolicy.DragAxis.Seek
                     var startX = 0f
-                    var accumulatedX = 0f
+                    var rawDx = 0f
+                    var rawDy = 0f
+                    var accumulatedDelta = 0f
                     var decided = false
+                    var ignoredEdge = false
+
+                    fun finishActiveGesture() {
+                        if (decided) {
+                            if (axis == PlayerUiPolicy.DragAxis.Seek) {
+                                scrubEnd()
+                            } else {
+                                levelEnd()
+                            }
+                        }
+                        decided = false
+                        ignoredEdge = false
+                    }
+
                     detectDragGestures(
                         onDragStart = { offset ->
-                            boostChange(false)
                             startX = offset.x
-                            accumulatedX = 0f
+                            rawDx = 0f
+                            rawDy = 0f
+                            accumulatedDelta = 0f
                             decided = false
                             axis = PlayerUiPolicy.DragAxis.Seek
+                            ignoredEdge = PlayerUiPolicy.isInSystemBarEdge(offset.y, heightPx, edgeGuardPx)
+                            if (!ignoredEdge) {
+                                boostChange(false)
+                            }
                         },
-                        onDragEnd = { if (axis == PlayerUiPolicy.DragAxis.Seek) scrubEnd() },
-                        onDragCancel = { if (axis == PlayerUiPolicy.DragAxis.Seek) scrubEnd() },
+                        onDragEnd = { finishActiveGesture() },
+                        onDragCancel = { finishActiveGesture() },
                         onDrag = { change, amount ->
+                            if (ignoredEdge) return@detectDragGestures
                             change.consume()
                             if (!decided) {
-                                axis = PlayerUiPolicy.dragAxis(startX, widthPx, amount.x, amount.y)
+                                rawDx += amount.x
+                                rawDy += amount.y
+                                if (!PlayerUiPolicy.hasExceededDragSlop(rawDx, rawDy)) {
+                                    return@detectDragGestures
+                                }
+                                boostChange(false)
+                                axis = PlayerUiPolicy.dragAxis(startX, widthPx, rawDx, rawDy)
                                 decided = true
-                                if (axis == PlayerUiPolicy.DragAxis.Seek) scrubStart()
+                                accumulatedDelta = 0f
+                                if (axis == PlayerUiPolicy.DragAxis.Seek) {
+                                    scrubStart()
+                                    scrubDelta(0f)
+                                } else {
+                                    levelStart(axis)
+                                    levelDelta(axis, 0f)
+                                }
+                                return@detectDragGestures
                             }
                             if (axis == PlayerUiPolicy.DragAxis.Seek) {
-                                accumulatedX += amount.x
-                                scrubDelta(accumulatedX)
+                                accumulatedDelta += amount.x
+                                scrubDelta(accumulatedDelta)
                             } else {
-                                levelDelta(axis, amount.y)
+                                accumulatedDelta += amount.y
+                                levelDelta(axis, accumulatedDelta)
                             }
                         },
                     )
