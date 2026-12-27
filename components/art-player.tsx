@@ -19,6 +19,7 @@ import {
   shouldEnablePreRollPlugin,
   shouldShowPauseAdOnPause,
 } from '@/lib/client/player-ads';
+import { installTouchLevelGestures } from '@/lib/client/player-gestures';
 
 export type ArtPlayerProps = {
   url: string;
@@ -653,6 +654,10 @@ export function ArtPlayer({
       if (!isVastUrl(activeConfig.pauseAd.videoUrl)) {
         mountPauseAd(player, activeConfig.pauseAd, () => preRollActive || vastActive());
       }
+      installTouchLevelGestures(player, {
+        accentColor: effectiveTheme,
+        isBlocked: () => preRollActive || vastActive() || isPreRollAdsDomVisible(player),
+      });
       installRotateSetting(player);
       installMobileLandscape(player);
 
