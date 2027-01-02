@@ -6,7 +6,7 @@ import { AnimeCard } from '@/components/AnimeCard';
 import { IconClock, IconTrendingUp } from '@/components/icons';
 import { FeedAdCard } from '@/components/feed-ad-card';
 import { Pagination } from '@/components/pagination';
-import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, listTags, type SortType } from '@/lib/anime-service';
+import { BROWSE_CATALOG_PAGE_SIZE, listAnimes, type SortType } from '@/lib/anime-service';
 import { StructuredData } from '@/components/structured-data';
 import {
   breadcrumbJsonLd,
@@ -18,11 +18,8 @@ import {
   indexableRobots,
   pageSocialMetadata,
 } from '@/lib/seo';
-import {
-  extractScraperCollisionBaseTagName,
-  isScraperCollisionTagName,
-  isScraperJunkTagName,
-} from '@/lib/sitemap';
+import { getCatalogQueryService } from '@/lib/server/catalog';
+import { stripTagParentheses, type ResolvedBrowseTag } from '@/lib/tag-display';
 import {
   interleaveFeedAds,
   withSmartlinkFallback,
@@ -40,48 +37,25 @@ function parseTagId(sp: BrowseSearchParams): number | undefined {
   return Number.isFinite(id) && id > 0 ? id : undefined;
 }
 
-type ResolvedBrowseTag = Readonly<{
-  name: string;
-  isJunk: boolean;
-  isCollision: boolean;
-  canonicalTagId?: number;
-}>;
-
 /**
  * Resolve the human name from the id alone. `?tagName=` is never trusted: it decides the title,
  * the description and the JSON-LD, so honouring it would let any URL mint an indexable page for a
  * tag that does not exist. Numbered scraper duplicates such as `1080p (1)` remain viewable for
- * users but canonicalise onto the primary tag (`1080p`) and stay `noindex, follow`.
+ * users with clean parentheses-free headings/titles, but canonicalise onto the primary tag
+ * (`1080p`) and stay `noindex, follow`.
  */
 const resolveTagInfo = cache(async (tagId: number | undefined): Promise<ResolvedBrowseTag | null> => {
   if (!tagId) return null;
   try {
-    const allTags = await listTags();
-    const matched = allTags.find((tag) => tag.id === tagId);
-    if (!matched) return null;
-    const trimmedName = cleanSeoText(matched.name);
-    if (isScraperJunkTagName(trimmedName)) {
+    const resolved = await getCatalogQueryService().resolveBrowseTag(tagId);
+    if (!resolved || resolved.isJunk) return resolved;
+    const cleanName = stripTagParentheses(cleanSeoText(resolved.name));
+    if (!cleanName) {
       return { name: '', isJunk: true, isCollision: false };
     }
-    const baseName = extractScraperCollisionBaseTagName(trimmedName);
-    if (baseName) {
-      const baseTag = allTags.find(
-        (candidate) =>
-          !isScraperCollisionTagName(candidate.name)
-          && cleanSeoText(candidate.name).toLowerCase() === baseName.toLowerCase(),
-      );
-      return {
-        name: trimmedName,
-        isJunk: false,
-        isCollision: true,
-        canonicalTagId: baseTag?.id,
-      };
-    }
     return {
-      name: trimmedName,
-      isJunk: false,
-      isCollision: false,
-      canonicalTagId: matched.id,
+      ...resolved,
+      name: cleanName,
     };
   } catch (error) {
     console.error('resolveTagInfo failed', error);

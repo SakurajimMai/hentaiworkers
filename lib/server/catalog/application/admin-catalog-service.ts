@@ -1,4 +1,5 @@
 import { AppError } from '../../shared/errors';
+import { stripTagParentheses } from '@/lib/tag-display';
 import type { CatalogWriteAnimeInput } from '../ports/catalog-write-repository';
 
 export type AdminAnimeSaveInput = CatalogWriteAnimeInput & Readonly<{
@@ -43,10 +44,30 @@ export class AdminCatalogService {
     if (!title || !videoUrl) {
       throw new AppError('RESULT_INVALID', '标题与视频地址必填', 400);
     }
+    const tagIds = input.tagIds
+      ? [...new Set(input.tagIds.filter((id) => Number.isInteger(id) && id > 0))]
+      : undefined;
+    const tagNames = input.tagNames
+      ? (() => {
+          const seen = new Set<string>();
+          const clean: string[] = [];
+          for (const raw of input.tagNames) {
+            const normalized = stripTagParentheses(raw);
+            if (!normalized || normalized.length > 100) continue;
+            const key = normalized.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            clean.push(normalized);
+          }
+          return clean;
+        })()
+      : undefined;
     return this.repository.saveAnimeTransactional({
       ...input,
       title,
       videoUrl,
+      ...(tagIds !== undefined ? { tagIds } : {}),
+      ...(tagNames !== undefined ? { tagNames } : {}),
     });
   }
 
@@ -62,8 +83,8 @@ export class AdminCatalogService {
   }
 
   async saveTag(input: AdminTagSaveInput): Promise<number> {
-    const name = input.name.trim();
-    if (!name) {
+    const name = stripTagParentheses(input.name);
+    if (!name || name.length > 100) {
       throw new AppError('RESULT_INVALID', '名称必填', 400);
     }
     return this.repository.saveTag({ ...input, name });

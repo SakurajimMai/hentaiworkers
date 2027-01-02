@@ -3,6 +3,11 @@ import {
   normalizeListQuery,
   seriesPrefixCandidates,
 } from '../domain/recommendation';
+import {
+  normalizeAnimeTags,
+  resolveBrowseTagFromList,
+  type ResolvedBrowseTag,
+} from '@/lib/tag-display';
 import type {
   AnimeDetail,
   AnimeSimilarItem,
@@ -36,7 +41,11 @@ export class CatalogQueryService {
   async getById(id: number): Promise<AnimeDetail | null> {
     const anime = await this.repository.getById(id);
     if (!anime) return null;
-    return { ...anime, favoriteCount: await this.countFavorites(id) };
+    return {
+      ...anime,
+      tags: normalizeAnimeTags(anime.tags),
+      favoriteCount: await this.countFavorites(id),
+    };
   }
 
   private async countFavorites(id: number): Promise<number | null> {
@@ -61,8 +70,15 @@ export class CatalogQueryService {
     }
   }
 
-  listTags(): Promise<ReadonlyArray<TagSummary>> {
-    return this.repository.listTags();
+  async listTags(): Promise<ReadonlyArray<TagSummary>> {
+    const rows = await this.repository.listTags();
+    return normalizeAnimeTags(rows);
+  }
+
+  async resolveBrowseTag(tagId: number): Promise<ResolvedBrowseTag | null> {
+    if (!Number.isInteger(tagId) || tagId <= 0) return null;
+    const rows = await this.repository.listTags();
+    return resolveBrowseTagFromList(tagId, rows);
   }
 
   /** Sitemap files are chunked by lib/sitemap, so the full active catalog is returned here. */

@@ -1,5 +1,4 @@
-import { desc, eq, like, or, sql } from 'drizzle-orm';
-import type { MySqlTransaction } from 'drizzle-orm/mysql-core';
+import { desc, eq, inArray, like, or, sql } from 'drizzle-orm';
 import { db, withDbRetry } from '@/lib/db';
 import {
   animeTags,
@@ -11,6 +10,8 @@ import {
   userWatchProgress,
 } from '@/lib/schema';
 import { nowIso } from '@/lib/utils';
+import { normalizeAnimeTags, stripTagParentheses } from '@/lib/tag-display';
+import { AppError } from '../../shared/errors';
 import { escapeLike } from '../../catalog/domain/recommendation';
 import type {
   AdminAnimeListItem,
@@ -19,7 +20,7 @@ import type {
   AdminTagSaveInput,
 } from '../../catalog/application/admin-catalog-service';
 
-type Tx = MySqlTransaction<any, any>;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function executeOptionalTableCleanup(
   executor: typeof db | Tx,
@@ -78,15 +79,207 @@ export async function insertAnimeReturningId(
   return id;
 }
 
-async function replaceAnimeTags(
+function isDuplicateEntryError(error: unknown): boolean {
+  const cause =
+    error && typeof error === 'object' && 'cause' in error
+      ? (error as { cause?: { code?: string; errno?: number } }).cause
+      : undefined;
+  const code = (error as { code?: string })?.code ?? cause?.code;
+  const errno = (error as { errno?: number })?.errno ?? cause?.errno;
+  return code === 'ER_DUP_ENTRY' || errno === 1062;
+}
+
+export async function upsertCleanTagRow(
+  executor: typeof db | Tx,
+  input: AdminTagSaveInput,
+): Promise<number> {
+  const cleanName = stripTagParentheses(input.name);
+  if (!cleanName || cleanName.length > 100) {
+    throw new AppError('RESULT_INVALID', '名称必填', 400);
+  }
+
+  const directMatches = await executor
+    .select({
+      id: tags.id,
+      name: tags.name,
+      description: tags.description,
+    })
+    .from(tags)
+    .where(eq(tags.name, cleanName))
+    .limit(1);
+  let existing: (typeof directMatches)[number] | undefined = directMatches[0];
+
+  if (!existing) {
+    const allRows = await executor
+      .select({
+        id: tags.id,
+        name: tags.name,
+        description: tags.description,
+      })
+      .from(tags);
+    const normalizedMatch = normalizeAnimeTags(allRows).find(
+      (row) => row.name.toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (normalizedMatch) {
+      existing = allRows.find((row) => row.id === normalizedMatch.id);
+    }
+  }
+
+  const targetId = input.id && Number.isFinite(input.id) ? Number(input.id) : null;
+  if (targetId) {
+    if (existing && existing.id !== targetId) {
+      const sourceLinks = await executor
+        .select({ animeId: animeTags.animeId })
+        .from(animeTags)
+        .where(eq(animeTags.tagId, targetId));
+      if (sourceLinks.length > 0) {
+        const existingLinks = await executor
+          .select({ animeId: animeTags.animeId })
+          .from(animeTags)
+          .where(eq(animeTags.tagId, existing.id));
+        const linkedAnimeIds = new Set(existingLinks.map((row) => row.animeId));
+        const missingAnimeIds = [
+          ...new Set(sourceLinks.map((row) => row.animeId)),
+        ].filter((animeId) => !linkedAnimeIds.has(animeId));
+        if (missingAnimeIds.length > 0) {
+          await executor.insert(animeTags).values(
+            missingAnimeIds.map((animeId) => ({
+              animeId,
+              tagId: existing.id,
+              createdAt: nowIso(),
+              updatedAt: nowIso(),
+            })),
+          );
+        }
+        await executor.delete(animeTags).where(eq(animeTags.tagId, targetId));
+      }
+      await executor.delete(tags).where(eq(tags.id, targetId));
+      await executor
+        .update(tags)
+        .set({
+          name: cleanName,
+          description: input.description ?? existing.description ?? null,
+          updatedAt: nowIso(),
+        })
+        .where(eq(tags.id, existing.id));
+      return existing.id;
+    }
+
+    await executor
+      .update(tags)
+      .set({
+        name: cleanName,
+        description: input.description ?? null,
+        updatedAt: nowIso(),
+      })
+      .where(eq(tags.id, targetId));
+    return targetId;
+  }
+
+  if (existing) {
+    const nextDescription = existing.description ?? input.description ?? null;
+    if (existing.name !== cleanName || nextDescription !== existing.description) {
+      await executor
+        .update(tags)
+        .set({
+          name: cleanName,
+          description: nextDescription,
+          updatedAt: nowIso(),
+        })
+        .where(eq(tags.id, existing.id));
+    }
+    return existing.id;
+  }
+
+  try {
+    const result = await executor.insert(tags).values({
+      name: cleanName,
+      description: input.description ?? null,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    });
+    const header = Array.isArray(result) ? result[0] : result;
+    const insertId = Number((header as { insertId?: number })?.insertId ?? 0);
+    if (insertId > 0) return insertId;
+  } catch (error) {
+    if (!isDuplicateEntryError(error)) throw error;
+  }
+
+  const [row] = await executor
+    .select({ id: tags.id })
+    .from(tags)
+    .where(eq(tags.name, cleanName))
+    .limit(1);
+  if (!row) throw new Error('Failed to create tag');
+  return row.id;
+}
+
+export async function resolveCanonicalWriteTagIds(
+  executor: typeof db | Tx,
+  input: { tagIds?: readonly number[]; tagNames?: readonly string[] },
+): Promise<number[]> {
+  const rawTagIds = [
+    ...new Set((input.tagIds ?? []).filter((id) => Number.isInteger(id) && id > 0)),
+  ];
+  const seenKeys = new Set<string>();
+  const resolvedIds: number[] = [];
+
+  if (rawTagIds.length > 0) {
+    const rows = await executor
+      .select({ id: tags.id, name: tags.name })
+      .from(tags)
+      .where(inArray(tags.id, rawTagIds));
+    const byId = new Map(rows.map((row) => [row.id, row]));
+
+    for (const rawId of rawTagIds) {
+      const row = byId.get(rawId);
+      if (!row) continue;
+      const cleanName = stripTagParentheses(row.name);
+      if (!cleanName || cleanName.length > 100) continue;
+      const key = cleanName.toLowerCase();
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      if (row.name === cleanName) {
+        resolvedIds.push(row.id);
+      } else {
+        const [cleanRow] = await executor
+          .select({ id: tags.id })
+          .from(tags)
+          .where(eq(tags.name, cleanName))
+          .limit(1);
+        resolvedIds.push(cleanRow ? cleanRow.id : row.id);
+      }
+    }
+  }
+
+  if (input.tagNames?.length) {
+    for (const rawName of input.tagNames) {
+      const cleanName = stripTagParentheses(rawName);
+      if (!cleanName || cleanName.length > 100) continue;
+      const key = cleanName.toLowerCase();
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const id = await upsertCleanTagRow(executor, { name: cleanName });
+      resolvedIds.push(id);
+    }
+  }
+
+  return [...new Set(resolvedIds)];
+}
+
+export async function replaceAnimeTags(
   executor: typeof db | Tx,
   animeId: number,
   tagIds: readonly number[],
 ) {
+  const uniqueTagIds = [
+    ...new Set(tagIds.filter((id) => Number.isInteger(id) && id > 0)),
+  ];
   await executor.delete(animeTags).where(eq(animeTags.animeId, animeId));
-  if (!tagIds.length) return;
+  if (!uniqueTagIds.length) return;
   await executor.insert(animeTags).values(
-    tagIds.map((tagId) => ({
+    uniqueTagIds.map((tagId) => ({
       animeId,
       tagId,
       createdAt: nowIso(),
@@ -109,7 +302,6 @@ export class MariaDbAdminCatalogRepository implements AdminCatalogRepository {
         isActive: input.isActive ?? 1,
         updatedAt: nowIso(),
       };
-      const tagIds = input.tagIds ?? [];
 
       return db.transaction(async (tx) => {
         let animeId = input.id && Number.isFinite(input.id) ? Number(input.id) : null;
@@ -124,7 +316,11 @@ export class MariaDbAdminCatalogRepository implements AdminCatalogRepository {
             createdAt: nowIso(),
           });
         }
-        await replaceAnimeTags(tx, animeId, tagIds);
+        const canonicalTagIds = await resolveCanonicalWriteTagIds(tx, {
+          tagIds: input.tagIds,
+          tagNames: input.tagNames,
+        });
+        await replaceAnimeTags(tx, animeId, canonicalTagIds);
         return animeId;
       });
     });
@@ -148,31 +344,9 @@ export class MariaDbAdminCatalogRepository implements AdminCatalogRepository {
   }
 
   saveTag(input: AdminTagSaveInput): Promise<number> {
-    return withDbRetry(async () => {
-      if (input.id) {
-        await db
-          .update(tags)
-          .set({
-            name: input.name,
-            description: input.description ?? null,
-            updatedAt: nowIso(),
-          })
-          .where(eq(tags.id, input.id));
-        return input.id;
-      }
-      const result = await db.insert(tags).values({
-        name: input.name,
-        description: input.description ?? null,
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      });
-      const header = Array.isArray(result) ? result[0] : result;
-      const insertId = Number((header as { insertId?: number })?.insertId ?? 0);
-      if (insertId) return insertId;
-      const [row] = await db.select().from(tags).where(eq(tags.name, input.name)).limit(1);
-      if (!row) throw new Error('Failed to create tag');
-      return row.id;
-    });
+    return withDbRetry(async () =>
+      db.transaction(async (tx) => upsertCleanTagRow(tx, input)),
+    );
   }
 
   deleteTagIfUnlinked(id: number): Promise<void> {

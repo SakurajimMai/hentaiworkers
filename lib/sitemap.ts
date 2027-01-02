@@ -77,7 +77,7 @@ function validDate(value: string | Date | null | undefined): Date | undefined {
 }
 
 const SCRAPER_JUNK_TAG_TOKENS = new Set(['add', 'remove']);
-const SCRAPER_COLLISION_TAG_SUFFIX = /^(.+?)\s+\(\d+\)$/u;
+const SCRAPER_COLLISION_TAG_SUFFIX = /^(.+?)\s*[(（]\d+[)）]$/u;
 
 export function isScraperJunkTagName(value: string | null | undefined): boolean {
   const normalized = (value ?? '').trim().toLowerCase();

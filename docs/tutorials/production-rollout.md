@@ -120,6 +120,7 @@ docker compose config --images
 - `drizzle/migrations/0019-library-pagination-indexes.sql`
 - `drizzle/migrations/0020-anime-views.sql`
 - `drizzle/migrations/0021-pending-registrations.sql`（**必选**：`pending_registrations` 表没有任何运行时 `CREATE TABLE IF NOT EXISTS` 兜底，缺失会导致公开注册报错 500）
+- `drizzle/migrations/0022-dedupe-anime-tags.sql`（清理 `tags` / `anime_tags` 中的括号重复标签与爬虫按钮噪声，并建立 `tags_name_uidx` / `anime_tags_anime_tag_uidx` 唯一索引）
 
 可以在受控数据库客户端中用以下只读 SQL 核对关键表和索引：
 

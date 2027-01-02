@@ -10,7 +10,12 @@ import { HistoryBackLink } from '@/components/history-back-link';
 import { IconArrowLeft, IconCalendar, IconEye } from '@/components/icons';
 import { AspectRatio } from '@/components/ui/aspect-ratio';
 import { WatchPlayer } from '@/components/watch-player';
-import { BROWSE_CATALOG_PAGE_SIZE, getAnimeById, getSimilarAnimes } from '@/lib/anime-service';
+import {
+  BROWSE_CATALOG_PAGE_SIZE,
+  getAnimeById,
+  getSimilarAnimes,
+  listTags,
+} from '@/lib/anime-service';
 import { recordAnimeView } from '@/lib/anime-views';
 import {
   getFavoritesService,
@@ -33,20 +38,9 @@ import {
 } from '@/lib/seo';
 import { formatCompactCount } from '@/lib/format-count';
 import { getCatalogQueryService } from '@/lib/server/catalog';
+import { normalizeAnimeTags, resolveWatchDisplayTags } from '@/lib/tag-display';
 
 export const dynamic = 'force-dynamic';
-
-const JUNK_TAG_TOKENS = new Set(['add', 'remove']);
-
-function filterDisplayTags<T extends { name: string }>(
-  tags: readonly T[] | null | undefined,
-): T[] {
-  if (!tags?.length) return [];
-  return tags.filter((tag) => {
-    const normalized = tag.name.trim().toLowerCase();
-    return normalized.length > 0 && !JUNK_TAG_TOKENS.has(normalized);
-  });
-}
 
 export async function generateMetadata({
   params,
@@ -60,7 +54,7 @@ export async function generateMetadata({
   if (!anime) return { title: '作品不存在', robots: { index: false, follow: false } };
   const seo = await getSiteSeo();
   const title = cleanSeoText(anime.title) || anime.title;
-  const visibleTags = filterDisplayTags(anime.tags);
+  const visibleTags = normalizeAnimeTags(anime.tags);
   const summary = buildAnimeSeoDescription({
     title,
     titleJapanese: anime.titleJapanese,
@@ -108,13 +102,14 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
   after(recordAnimeView(id));
 
   const user = await getIdentityService().getCurrentUser();
-  const [similar, favorited, progress, playerConfig, adsConfig, seo] = await Promise.all([
+  const [similar, favorited, progress, playerConfig, adsConfig, seo, catalogTags] = await Promise.all([
     getSimilarAnimes(id),
     getFavoritesService().isFavorite(id),
     user ? getWatchProgressService().getMine(id) : Promise.resolve(null),
     getSystemSettingsService().getPublicPlayerConfig(),
     getSystemSettingsService().getPublicAdsConfig(),
     getSiteSeo(),
+    listTags().catch(() => []),
   ]);
   const siteTitle = seo.title || 'AnimeStream';
   const displayTitle = cleanSeoText(anime.title) || anime.title;
@@ -123,7 +118,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
   const fanartList = anime.fanart
     ? anime.fanart.split(',').map((u) => u.trim()).filter(Boolean)
     : [];
-  const visibleTags = filterDisplayTags(anime.tags);
+  const visibleTags = resolveWatchDisplayTags(anime.tags, catalogTags);
   const tagNames = visibleTags.map((tag) => cleanSeoText(tag.name)).filter(Boolean);
   const summary = buildAnimeSeoDescription({
     title: displayTitle,

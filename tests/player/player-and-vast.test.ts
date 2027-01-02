@@ -463,11 +463,13 @@ test('installVast gates pause VAST ads across seek grace windows and aborts on t
 
 test('WatchPage encodes VideoObject.thumbnailUrl, uses canonical tag links and strips add/remove junk tags', () => {
   const watchPageSource = readFileSync('app/(site)/watch/[id]/page.tsx', 'utf8');
+  const tagDisplaySource = readFileSync('lib/tag-display.ts', 'utf8');
   assert.match(watchPageSource, /const thumbnailUrl = absoluteMediaUrl\(anime\.cover\)/);
   assert.match(watchPageSource, /thumbnailUrl:\s*thumbnailUrls\.length > 0 \? thumbnailUrls : undefined/);
   assert.doesNotMatch(watchPageSource, /tagName=/);
   assert.match(watchPageSource, /href=\{`\/browse\?tag=\$\{tag\.id\}`\}/);
-  assert.match(watchPageSource, /new Set\(\['add',\s*'remove'\]\)/);
+  assert.match(watchPageSource, /resolveWatchDisplayTags/);
+  assert.match(tagDisplaySource, /new Set\(\['add',\s*'remove'\]\)/);
 });
 
 test('web touch gesture geometry maps left brightness, right volume, horizontal seek and +90deg autoOrientation', () => {

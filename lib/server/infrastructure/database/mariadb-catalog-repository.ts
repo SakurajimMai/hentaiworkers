@@ -6,7 +6,12 @@ import {
   animes,
   tags,
 } from '@/lib/schema';
-import { deleteAnimeAndDependents } from './mariadb-admin-catalog-repository';
+import {
+  deleteAnimeAndDependents,
+  insertAnimeReturningId,
+  replaceAnimeTags,
+  resolveCanonicalWriteTagIds,
+} from './mariadb-admin-catalog-repository';
 import type {
   AnimeDetail,
   AnimeSimilarItem,
@@ -27,6 +32,7 @@ import type {
 } from '../../catalog/ports/catalog-write-repository';
 import type { CatalogPageLookup } from '../../catalog/ports/catalog-read-repository';
 import { catalogPageForPrecedingCount } from '@/lib/catalog-page';
+import { resolveSiblingTagIds } from '@/lib/tag-display';
 import { escapeLike, normalizeListQuery } from '../../catalog/domain/recommendation';
 import { nowIso } from '@/lib/utils';
 
@@ -81,38 +87,18 @@ export class MariaDbCatalogRepository
       }
 
       if (input.tagId) {
-        const where = and(eq(animeTags.tagId, input.tagId), ...conditions);
-        const rows = await db
-          .select({
-            id: animes.id,
-            title: animes.title,
-            cover: animes.cover,
-            viewCount: animes.viewCount,
-            titleEnglish: animes.titleEnglish,
-          })
-          .from(animes)
-          .innerJoin(animeTags, eq(animes.id, animeTags.animeId))
-          .where(where)
-          .orderBy(orderBy)
-          .limit(limit)
-          .offset(offset);
-
-        const [countRow] = await db
-          .select({ count: sql<number>`count(*)` })
-          .from(animes)
-          .innerJoin(animeTags, eq(animes.id, animeTags.animeId))
-          .where(where);
-
-        const total = Number(countRow?.count ?? 0);
-        return {
-          data: rows,
-          pagination: {
-            page,
-            limit,
-            total,
-            totalPages: Math.max(1, Math.ceil(total / limit)),
-          },
-        };
+        const allTagRows = await db
+          .select({ id: tags.id, name: tags.name })
+          .from(tags);
+        const siblingTagIds = resolveSiblingTagIds(input.tagId, allTagRows);
+        conditions.push(
+          sql`EXISTS (
+            SELECT 1
+            FROM ${animeTags}
+            WHERE ${animeTags.animeId} = ${animes.id}
+              AND ${inArray(animeTags.tagId, siblingTagIds)}
+          )`,
+        );
       }
 
       const where = conditions.length ? and(...conditions) : undefined;
@@ -339,49 +325,9 @@ export class MariaDbCatalogRepository
   }
 
   async createAnime(input: CatalogWriteAnimeInput): Promise<number> {
-    return withDbRetry(async () => {
-      await db.insert(animes).values({
-        title: input.title,
-        videoUrl: input.videoUrl,
-        titleEnglish: input.titleEnglish ?? null,
-        titleJapanese: input.titleJapanese ?? null,
-        description: input.description ?? null,
-        cover: input.cover ?? null,
-        fanart: input.fanart ?? null,
-        isActive: input.isActive ?? 1,
-        viewCount: 0,
-        // Column default only; favourite counts are never read from here.
-        favoriteCount: 0,
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      });
-      const [row] = await db
-        .select({ id: animes.id })
-        .from(animes)
-        .where(eq(animes.title, input.title))
-        .orderBy(sql`${animes.id} desc`)
-        .limit(1);
-      const animeId = row?.id;
-      if (!animeId) throw new Error('Failed to create anime');
-      if (input.tagIds?.length) {
-        await db.insert(animeTags).values(
-          input.tagIds.map((tagId) => ({
-            animeId,
-            tagId,
-            createdAt: nowIso(),
-            updatedAt: nowIso(),
-          })),
-        );
-      }
-      return animeId;
-    });
-  }
-
-  async updateAnime(id: number, input: CatalogWriteAnimeInput): Promise<void> {
-    return withDbRetry(async () => {
-      await db
-        .update(animes)
-        .set({
+    return withDbRetry(async () =>
+      db.transaction(async (tx) => {
+        const animeId = await insertAnimeReturningId(tx, {
           title: input.title,
           videoUrl: input.videoUrl,
           titleEnglish: input.titleEnglish ?? null,
@@ -390,21 +336,46 @@ export class MariaDbCatalogRepository
           cover: input.cover ?? null,
           fanart: input.fanart ?? null,
           isActive: input.isActive ?? 1,
+          viewCount: 0,
+          // Column default only; favourite counts are never read from here.
+          favoriteCount: 0,
+          createdAt: nowIso(),
           updatedAt: nowIso(),
-        })
-        .where(eq(animes.id, id));
+        });
+        const canonicalTagIds = await resolveCanonicalWriteTagIds(tx, {
+          tagIds: input.tagIds,
+          tagNames: input.tagNames,
+        });
+        await replaceAnimeTags(tx, animeId, canonicalTagIds);
+        return animeId;
+      }),
+    );
+  }
 
-      await db.delete(animeTags).where(eq(animeTags.animeId, id));
-      if (input.tagIds?.length) {
-        await db.insert(animeTags).values(
-          input.tagIds.map((tagId) => ({
-            animeId: id,
-            tagId,
-            createdAt: nowIso(),
+  async updateAnime(id: number, input: CatalogWriteAnimeInput): Promise<void> {
+    return withDbRetry(async () => {
+      await db.transaction(async (tx) => {
+        await tx
+          .update(animes)
+          .set({
+            title: input.title,
+            videoUrl: input.videoUrl,
+            titleEnglish: input.titleEnglish ?? null,
+            titleJapanese: input.titleJapanese ?? null,
+            description: input.description ?? null,
+            cover: input.cover ?? null,
+            fanart: input.fanart ?? null,
+            isActive: input.isActive ?? 1,
             updatedAt: nowIso(),
-          })),
-        );
-      }
+          })
+          .where(eq(animes.id, id));
+
+        const canonicalTagIds = await resolveCanonicalWriteTagIds(tx, {
+          tagIds: input.tagIds,
+          tagNames: input.tagNames,
+        });
+        await replaceAnimeTags(tx, id, canonicalTagIds);
+      });
     });
   }
 

@@ -1,5 +1,6 @@
 import { isActiveRow, normalizeListQuery } from '../domain/recommendation';
 import { catalogPageForPrecedingCount } from '@/lib/catalog-page';
+import { resolveSiblingTagIds } from '@/lib/tag-display';
 import type {
   AnimeDetail,
   AnimeSeed,
@@ -74,7 +75,10 @@ export class InMemoryCatalogRepository implements CatalogReadRepository {
       );
     }
     if (input.tagId !== undefined) {
-      rows = rows.filter((row) => (row.tagIds ?? []).includes(input.tagId!));
+      const siblingTagIds = new Set(
+        resolveSiblingTagIds(input.tagId, [...this.tags.values()]),
+      );
+      rows = rows.filter((row) => (row.tagIds ?? []).some((id) => siblingTagIds.has(id)));
     }
 
     rows.sort((a, b) => {

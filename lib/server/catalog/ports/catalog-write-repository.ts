@@ -12,6 +12,7 @@ export type CatalogWriteAnimeInput = Readonly<{
   fanart?: string | null;
   isActive?: number;
   tagIds?: readonly number[];
+  tagNames?: readonly string[];
 }>;
 
 export interface CatalogWriteRepository {

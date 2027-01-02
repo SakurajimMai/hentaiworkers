@@ -42,13 +42,17 @@ export const animes = mysqlTable(
 );
 
 /** 里番 tag dictionary. Never used for manga tags. */
-export const tags = mysqlTable('tags', {
-  id: serial('id').primaryKey(),
-  name: varchar('name', { length: 100 }).notNull(),
-  description: text('description'),
-  createdAt: text('created_at'),
-  updatedAt: text('updated_at'),
-});
+export const tags = mysqlTable(
+  'tags',
+  {
+    id: serial('id').primaryKey(),
+    name: varchar('name', { length: 100 }).notNull(),
+    description: text('description'),
+    createdAt: text('created_at'),
+    updatedAt: text('updated_at'),
+  },
+  (t) => [uniqueIndex('tags_name_uidx').on(t.name)],
+);
 
 
 export const animeTags = mysqlTable(
@@ -61,6 +65,7 @@ export const animeTags = mysqlTable(
     updatedAt: text('updated_at'),
   },
   (t) => [
+    uniqueIndex('anime_tags_anime_tag_uidx').on(t.animeId, t.tagId),
     index('anime_tags_anime_id_idx').on(t.animeId),
     index('anime_tags_tag_id_idx').on(t.tagId),
   ]
