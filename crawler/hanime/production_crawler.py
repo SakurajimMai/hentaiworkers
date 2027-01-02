@@ -36,7 +36,12 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
     except Exception:
         pass
 
-from unified_crawler import UnifiedCrawler
+try:
+    from .tag_utils import normalize_anime_tags
+    from .unified_crawler import UnifiedCrawler
+except ImportError:
+    from tag_utils import normalize_anime_tags
+    from unified_crawler import UnifiedCrawler
 
 
 class ProductionCrawler:
@@ -431,9 +436,11 @@ class ProductionCrawler:
                 # 保存到 MySQL
                 success = self.crawler.save_video_to_db(video_info, video_path, cover_path)
                 if success:
-                    # 统计标签数量
-                    tags = video_info.get('tag', []) or video_info.get('genre', [])
-                    self.stats['total_tags'] += len(tags) if tags else 0
+                    # 统计规范化去重后的有效标签数量
+                    tags = normalize_anime_tags(
+                        video_info.get('tag', []) or video_info.get('genre', [])
+                    )
+                    self.stats['total_tags'] += len(tags)
 
                     self.logger.info("✅ MySQL 数据库保存成功")
                 else:

@@ -33,6 +33,14 @@ from selenium.webdriver.chrome.options import Options
 # Database imports
 import pymysql
 
+try:
+    from .tag_utils import is_duplicate_key_error, normalize_anime_tags
+except ImportError:
+    try:
+        from tag_utils import is_duplicate_key_error, normalize_anime_tags
+    except ImportError:
+        from crawler.hanime.tag_utils import is_duplicate_key_error, normalize_anime_tags
+
 class UnifiedCrawler:
     """统一爬虫类，整合所有爬虫功能"""
     
@@ -609,24 +617,24 @@ class UnifiedCrawler:
                 info['studio'] = studio
                 info['maker'] = studio
             
-            # 获取标签
+            # 获取标签（剥离投票数括号后缀、过滤 add/remove 按钮文本并大小写不敏感去重）
             tag_selectors = [
                 '//div[text()="標籤"]/following-sibling::a/text()',
                 '//div[contains(@class, "tags")]//a/text()',
                 '//span[contains(@class, "tag")]/text()'
             ]
-            
+
             for selector in tag_selectors:
                 try:
                     tag_elements = tree.xpath(selector)
                     if tag_elements:
-                        tags = [tag.strip() for tag in tag_elements if tag.strip()]
+                        tags = normalize_anime_tags(tag_elements)
                         if tags:
                             info['tag'] = tags
                             info['genre'] = tags
                             self.logger.info(f"找到标签: {', '.join(tags[:5])}")
                             break
-                except:
+                except Exception:
                     continue
             
             # 添加默认信息
@@ -1113,59 +1121,44 @@ class UnifiedCrawler:
             cursor.execute(anime_sql, anime_data)
             anime_id = cursor.lastrowid
             
-            # 8. 处理标签
-            tags = video_info.get('tag', []) or video_info.get('genre', [])
-            self.logger.info(f"提取到的原始标签数据: {tags} (类型: {type(tags)})")
-            
-            if tags and isinstance(tags, (list, tuple)):
+            # 8. 处理标签（入库前再次执行清洗、过滤与大小写不敏感去重防护）
+            raw_tags = video_info.get('tag', []) or video_info.get('genre', [])
+            self.logger.info(f"提取到的原始标签数据: {raw_tags} (类型: {type(raw_tags)})")
+            tags = normalize_anime_tags(raw_tags)
+
+            if tags:
                 tag_count = 0
+                linked_tag_ids = set()
                 for tag_name in tags:
-                    if tag_name and str(tag_name).strip():
-                        tag_name = str(tag_name).strip()
-                        self.logger.info(f"处理标签: '{tag_name}'")
-                        
-                        try:
-                            # 检查标签是否存在
-                            cursor.execute("SELECT id FROM tags WHERE name = %s", (tag_name,))
-                            tag_result = cursor.fetchone()
-                            
-                            if not tag_result:
-                                # 创建新标签
-                                cursor.execute("INSERT INTO tags (name) VALUES (%s)", (tag_name,))
-                                tag_id = cursor.lastrowid
-                                self.logger.info(f"✓ 创建新标签: '{tag_name}' (ID: {tag_id})")
-                            else:
-                                tag_id = tag_result[0]
-                                self.logger.info(f"✓ 使用现有标签: '{tag_name}' (ID: {tag_id})")
-                            
-                            # 检查是否已经存在关联
-                            cursor.execute(
-                                "SELECT COUNT(*) FROM anime_tags WHERE anime_id = %s AND tag_id = %s",
-                                (anime_id, tag_id)
-                            )
-                            exists = cursor.fetchone()[0]
-                            
-                            if exists == 0:
-                                # 关联anime和tag
-                                cursor.execute(
-                                    "INSERT INTO anime_tags (anime_id, tag_id) VALUES (%s, %s)",
-                                    (anime_id, tag_id)
-                                )
-                                self.logger.info(f"✓ 已关联 anime_id={anime_id} 和 tag_id={tag_id}")
-                            else:
-                                self.logger.info(f"ℹ 关联已存在 anime_id={anime_id} 和 tag_id={tag_id}")
-                            
-                            tag_count += 1
-                            
-                        except Exception as tag_error:
-                            self.logger.error(f"✗ 处理标签 '{tag_name}' 失败: {tag_error}")
-                            import traceback
-                            self.logger.error(f"详细错误信息: {traceback.format_exc()}")
-                            continue
-                
+                    self.logger.info(f"处理标签: '{tag_name}'")
+
+                    try:
+                        tag_id, created = self._get_or_create_tag_id(cursor, tag_name)
+                        if created:
+                            self.logger.info(f"✓ 创建新标签: '{tag_name}' (ID: {tag_id})")
+                        else:
+                            self.logger.info(f"✓ 使用现有标签: '{tag_name}' (ID: {tag_id})")
+
+                        if tag_id in linked_tag_ids:
+                            self.logger.info(f"ℹ 关联已存在 anime_id={anime_id} 和 tag_id={tag_id}")
+                        elif self._link_anime_tag(cursor, anime_id, tag_id):
+                            linked_tag_ids.add(tag_id)
+                            self.logger.info(f"✓ 已关联 anime_id={anime_id} 和 tag_id={tag_id}")
+                        else:
+                            linked_tag_ids.add(tag_id)
+                            self.logger.info(f"ℹ 关联已存在 anime_id={anime_id} 和 tag_id={tag_id}")
+
+                        tag_count += 1
+
+                    except Exception as tag_error:
+                        self.logger.error(f"✗ 处理标签 '{tag_name}' 失败: {tag_error}")
+                        import traceback
+                        self.logger.error(f"详细错误信息: {traceback.format_exc()}")
+                        continue
+
                 self.logger.info(f"✓ 成功处理了 {tag_count}/{len(tags)} 个标签")
             else:
-                self.logger.warning(f"✗ 没有有效的标签数据, 标签类型: {type(tags)}, 内容: {tags}")
+                self.logger.warning(f"✗ 没有有效的标签数据, 标签类型: {type(raw_tags)}, 内容: {raw_tags}")
             
             connection.commit()
             
@@ -1180,7 +1173,51 @@ class UnifiedCrawler:
             return False
         finally:
             connection.close()
-    
+
+    def _get_or_create_tag_id(self, cursor, tag_name: str) -> tuple[int, bool]:
+        """查询或创建规范化标签，兼容 tags(name) 唯一索引与多进程并发冲突。"""
+        cursor.execute("SELECT id FROM tags WHERE name = %s LIMIT 1", (tag_name,))
+        tag_result = cursor.fetchone()
+        if tag_result:
+            return tag_result[0], False
+
+        inserted_id = None
+        try:
+            cursor.execute("INSERT IGNORE INTO tags (name) VALUES (%s)", (tag_name,))
+            inserted_id = cursor.lastrowid or None
+        except Exception as insert_err:
+            if not is_duplicate_key_error(insert_err):
+                raise
+
+        if inserted_id:
+            return inserted_id, True
+
+        cursor.execute(
+            "SELECT id FROM tags WHERE name = %s LIMIT 1 LOCK IN SHARE MODE",
+            (tag_name,),
+        )
+        tag_result = cursor.fetchone()
+        if not tag_result:
+            cursor.execute("SELECT id FROM tags WHERE name = %s LIMIT 1", (tag_name,))
+            tag_result = cursor.fetchone()
+        if not tag_result:
+            raise RuntimeError(f"无法获取已存在标签 '{tag_name}' 的 ID")
+        return tag_result[0], False
+
+    def _link_anime_tag(self, cursor, anime_id: int, tag_id: int) -> bool:
+        """插入 anime_tags 关联，兼容 anime_tags(anime_id, tag_id) 唯一索引。"""
+        try:
+            cursor.execute(
+                "INSERT IGNORE INTO anime_tags (anime_id, tag_id) VALUES (%s, %s)",
+                (anime_id, tag_id),
+            )
+            rowcount = getattr(cursor, "rowcount", None)
+            return rowcount is None or rowcount > 0
+        except Exception as link_err:
+            if is_duplicate_key_error(link_err):
+                return False
+            raise
+
     # ===== NFO文件生成 =====
     
     def generate_nfo(self, info):
@@ -1221,12 +1258,12 @@ class UnifiedCrawler:
         if tagline:
             xml_content.append(f'  <tagline>{escape(tagline)}</tagline>')
         
-        tags = info.get('tag', [])
+        tags = normalize_anime_tags(info.get('tag', []))
         if tags:
             for tag in tags:
                 xml_content.append(f'  <tag>{escape(tag)}</tag>')
-        
-        genres = info.get('genre', tags)
+
+        genres = normalize_anime_tags(info.get('genre', tags))
         if genres:
             for genre in genres:
                 xml_content.append(f'  <genre>{escape(genre)}</genre>')
