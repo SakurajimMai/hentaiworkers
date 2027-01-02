@@ -304,7 +304,7 @@ private fun AppNavHost(
             )
         }
         composable(
-            route = "manga-detail/{mangaId}",
+            route = MANGA_DETAIL_ROUTE,
             arguments = listOf(navArgument("mangaId") { type = NavType.LongType }),
             deepLinks =
                 listOf(
@@ -366,6 +366,28 @@ private fun AppNavHost(
                     viewModel.prepareReader(id, next, 0)
                     navController.navigate("reader/$id/${next.toRouteNumber()}?page=0") {
                         popUpTo(entry.destination.id) { inclusive = true }
+                    }
+                },
+                onMangaDetail = {
+                    if (navController.currentBackStackEntry?.id == entry.id) {
+                        val previousEntry = navController.previousBackStackEntry
+                        val previousMangaId =
+                            previousEntry?.arguments
+                                ?.takeIf { it.containsKey("mangaId") }
+                                ?.getLong("mangaId")
+                        if (
+                            shouldPopToPreviousMangaDetail(
+                                previousRoute = previousEntry?.destination?.route,
+                                previousMangaId = previousMangaId,
+                                targetMangaId = id,
+                            )
+                        ) {
+                            navController.popBackStack()
+                        } else {
+                            navController.navigate("manga-detail/$id") {
+                                launchSingleTop = true
+                            }
+                        }
                     }
                 },
             )
