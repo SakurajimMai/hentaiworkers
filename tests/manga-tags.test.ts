@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   cleanMangaDisplayTitle,
+  isPlaceholderMangaTitle,
   mangaChapterLabel,
   mangaRecordHasTag,
   mangaTagHref,
@@ -61,10 +62,69 @@ test('查询标签会做 NFKC 规范化', () => {
   assert.equal(normalizeMangaTagQuery('  Ａ '), 'A');
 });
 
-test('漫画标题去掉原作/角色模板尾巴', () => {
+test('漫画标题去掉原作/角色模板尾巴与绅士漫画源推广链接尾巴，不误伤正常标题', () => {
   assert.equal(
     cleanMangaDisplayTitle('早乙女乱马 铃鹿御前 BBC 原作： Order'),
     '早乙女乱马 铃鹿御前 BBC',
   );
   assert.equal(cleanMangaDisplayTitle('kei SPH/BBC 原作: 角色:'), 'kei SPH/BBC');
+  assert.equal(
+    cleanMangaDisplayTitle(
+      '家庭内NTR～僕以外、全員シてた～(2)「第二話なつこ(姉)」 除我以外的全家人都臣服于黑人留学生的大鸡巴（第二部）（姐篇） 绅士漫画源：https://www.wnacg.com/photos-index-aid-299908.html ♥️ 点击观看 ♠️',
+    ),
+    '家庭内NTR～僕以外、全員シてた～(2)「第二話なつこ(姉)」 除我以外的全家人都臣服于黑人留学生的大鸡巴（第二部）（姐篇）',
+  );
+  assert.equal(
+    cleanMangaDisplayTitle(
+      '某作品标题 ♥️ 点击观看 ♠️ 紳士漫畫源: https://www.wnacg.com/photos-index-aid-12345.html',
+    ),
+    '某作品标题',
+  );
+  assert.equal(
+    cleanMangaDisplayTitle('作品名 | 圖源：http://example.com/gallery/1'),
+    '作品名',
+  );
+  assert.equal(
+    cleanMangaDisplayTitle(
+      '绅士漫画源：https://www.wnacg.com/photos-index-aid-299908.html ♥️ 点击观看 ♠️',
+    ),
+    '',
+  );
+
+  // Normal titles must remain completely intact
+  assert.equal(
+    cleanMangaDisplayTitle('災害等級：神 高衩洗腦大叔(一拳超人)'),
+    '災害等級：神 高衩洗腦大叔(一拳超人)',
+  );
+  assert.equal(cleanMangaDisplayTitle('來源：未知的少女'), '來源：未知的少女');
+  assert.equal(cleanMangaDisplayTitle('图源与画集'), '图源与画集');
+  assert.equal(cleanMangaDisplayTitle('不许点击观看'), '不许点击观看');
+});
+
+test('isPlaceholderMangaTitle 精准识别 wnacg:xxxx 等源键占位符标题', () => {
+  assert.equal(isPlaceholderMangaTitle('wnacg:416937'), true);
+  assert.equal(isPlaceholderMangaTitle('wnacg：416937'), true);
+  assert.equal(isPlaceholderMangaTitle('  WNACG : 416940  '), true);
+  assert.equal(isPlaceholderMangaTitle('wnacg:416937:340326'), true);
+  assert.equal(isPlaceholderMangaTitle('jm:507253'), true);
+  assert.equal(isPlaceholderMangaTitle('18comic:999'), true);
+  assert.equal(isPlaceholderMangaTitle('nhentai:543210'), true);
+  assert.equal(isPlaceholderMangaTitle('ehentai:abc_123-45'), true);
+  assert.equal(isPlaceholderMangaTitle('tg:1001'), true);
+  assert.equal(
+    isPlaceholderMangaTitle('Custom_Source-99', 'custom_source-99'),
+    true,
+  );
+
+  assert.equal(isPlaceholderMangaTitle('Custom_Source-99', 'other-key'), false);
+  assert.equal(
+    isPlaceholderMangaTitle('娘のすきぴに恋焦ガレ2', 'wnacg:412185'),
+    false,
+  );
+  assert.equal(
+    isPlaceholderMangaTitle('災害等級：神 高衩洗腦大叔(一拳超人)', 'wnacg:422597'),
+    false,
+  );
+  assert.equal(isPlaceholderMangaTitle('', 'wnacg:416937'), false);
+  assert.equal(isPlaceholderMangaTitle(null, 'wnacg:416937'), false);
 });

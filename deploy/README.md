@@ -26,7 +26,7 @@ Compose 自身的 `APP_PORT` fallback 是 `3000`；复制本目录 `.env.example
 - 不直接执行尚未完成空库双引擎验证的 baseline。
 - 已检查目标版本所有待应用迁移：漫画与书架分页位于 `0014-0019`（含
   `0018-manga-reading-progress.sql`、`0019-library-pagination-indexes.sql`），真实里番播放计数位于
-  `0020-anime-views.sql`，六位验证码注册位于必选迁移 `0021-pending-registrations.sql`（无运行时建表兜底，缺失会导致注册 500），里番重复标签归并与唯一索引位于 `0022-dedupe-anime-tags.sql`。
+  `0020-anime-views.sql`，六位验证码注册位于必选迁移 `0021-pending-registrations.sql`（无运行时建表兜底，缺失会导致注册 500），里番重复标签归并与唯一索引位于 `0022-dedupe-anime-tags.sql`，漫画图源推广尾巴清理与源键占位符隐藏位于 `0023-clean-placeholder-manga-titles.sql`。
 - 数据库可由系统信任链验证。官方 Compose/镜像当前没有挂载私有 CA 文件；
   仅设置 `DATABASE_TLS_CA_FILE` 不可用。
 - 已准备 HTTPS 反向代理和与真实域名一致的 `SITE_URL`。

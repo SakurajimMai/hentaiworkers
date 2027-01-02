@@ -106,10 +106,13 @@ App 容器不会运行 SQL migration runner，也不会记录迁移版本。对�
 - `0020-anime-views.sql`
 - `0021-pending-registrations.sql`
 - `0022-dedupe-anime-tags.sql`
+- `0023-clean-placeholder-manga-titles.sql`
 
 `0021-pending-registrations.sql` 创建 `pending_registrations` 表，用于存储验证码阶段的待注册申请与跨实例 120 秒重发冷却时间戳。与漫画进度或播放计数不同，**`pending_registrations` 没有任何运行时懒建表兜底**：遗漏该迁移会导致所有前台注册请求直接报错 500。
 
 `0022-dedupe-anime-tags.sql` 清理 `tags` / `anime_tags` 中的 `add` / `remove` 爬虫噪声与带括号的重复标签，将关联作品归并至规范标签行并确保 `tags_name_uidx` 与 `anime_tags_anime_tag_uidx` 唯一索引存在；执行前请先备份 `tags` 与 `anime_tags`。
+
+`0023-clean-placeholder-manga-titles.sql` 清理 `mangas` / `manga_chapters` 标题及 `slug` 末尾的 `绅士漫画源：https://...` 等图源推广尾巴，并将未回填真实标题的 `wnacg:xxxx` 等源键占位符漫画设为 `is_published = 0`；执行前请先备份 `mangas` 与 `manga_chapters`。
 
 `0019` 会在每条 DDL 前检查索引，可在部分完成后重试，但仍可能影响大表。历史
 `0010-0013` 可能留下当前 App 不读写的 works 表；不要因为编号连续就盲目重放或删除。

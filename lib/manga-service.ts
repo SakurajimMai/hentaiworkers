@@ -1,7 +1,7 @@
 /**
  * Local manga catalog (MySQL). Ingest via POST /api/manga/publish with admin key.
  */
-import { and, desc, eq, gt, gte, like, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, like, ne, or, sql } from 'drizzle-orm';
 import { date, int, mysqlTable } from 'drizzle-orm/mysql-core';
 import { mangaTagSql } from '@/lib/server/manga-tag-query';
 import { catalogPageForPrecedingCount } from '@/lib/catalog-page';
@@ -11,6 +11,7 @@ import { AppError } from '@/lib/server/shared/errors';
 import { createPublicReadCache } from '@/lib/server/shared/stale-read-cache';
 import {
   cleanMangaDisplayTitle,
+  isPlaceholderMangaTitle,
   normalizeMangaTagQuery,
   normalizeMangaTags,
   parseMangaTags,
@@ -509,14 +510,22 @@ async function insertChapterPagesChunked(
   }
 }
 
-async function uniqueSlug(executor: MangaExecutor, base: string): Promise<string> {
+async function uniqueSlug(
+  executor: MangaExecutor,
+  base: string,
+  excludeMangaId?: number,
+): Promise<string> {
   let candidate = base;
   let n = 2;
   for (;;) {
+    const condition =
+      excludeMangaId !== undefined
+        ? and(eq(mangas.slug, candidate), ne(mangas.id, excludeMangaId))
+        : eq(mangas.slug, candidate);
     const [existing] = await executor
       .select({ id: mangas.id })
       .from(mangas)
-      .where(eq(mangas.slug, candidate))
+      .where(condition)
       .limit(1);
     if (!existing) return candidate;
     candidate = `${base}-${n}`;
@@ -535,10 +544,11 @@ async function refreshMangaAggregates(
     tags?: string[];
     coverUrl?: string | null;
     sourceChatTitle?: string | null;
+    sourceKey?: string | null;
   } = {},
-): Promise<void> {
+): Promise<string | undefined> {
   const [mangaRow] = await executor.select().from(mangas).where(eq(mangas.id, mangaId)).limit(1);
-  if (!mangaRow) return;
+  if (!mangaRow) return undefined;
   const [chapterCountRow] = await executor
     .select({ count: sql<number>`count(*)` })
     .from(mangaChapters)
@@ -548,29 +558,188 @@ async function refreshMangaAggregates(
     .from(mangaPages)
     .innerJoin(mangaChapters, eq(mangaPages.chapterId, mangaChapters.id))
     .where(eq(mangaChapters.mangaId, mangaId));
-  const nextTitle = extras.title?.trim();
+  const cleanedNextTitle = cleanMangaDisplayTitle(extras.title);
+  const validNextTitle =
+    cleanedNextTitle && !isPlaceholderMangaTitle(cleanedNextTitle, extras.sourceKey)
+      ? cleanedNextTitle.slice(0, 500)
+      : undefined;
+  const currentWasPlaceholder = isPlaceholderMangaTitle(mangaRow.title, extras.sourceKey);
+  const cleanedCurrentTitle = cleanMangaDisplayTitle(mangaRow.title);
+  const resolvedTitle =
+    validNextTitle ||
+    (!currentWasPlaceholder && cleanedCurrentTitle ? cleanedCurrentTitle : mangaRow.title);
+  const resolvedSlug =
+    currentWasPlaceholder && validNextTitle && resolvedTitle !== mangaRow.title
+      ? await uniqueSlug(executor, slugify(resolvedTitle), mangaRow.id)
+      : mangaRow.slug;
+  const resolvedIsPublished =
+    currentWasPlaceholder && validNextTitle && mangaRow.isPublished === 0
+      ? 1
+      : mangaRow.isPublished;
+  const tagSource = { ...mangaRow, sourceKey: extras.sourceKey };
   await executor
     .update(mangas)
     .set({
-      title: nextTitle || mangaRow.title,
+      title: resolvedTitle,
+      slug: resolvedSlug,
+      isPublished: resolvedIsPublished,
       chapterCount: Number(chapterCountRow?.count ?? 0),
       pageCount: Number(pageCountRow?.count ?? 0),
       author: mangaRow.author || extras.author || null,
       tags: JSON.stringify(
-        normalizeMangaTags([...parseMangaTags(mangaRow.tags, mangaRow), ...(extras.tags || [])], mangaRow),
+        normalizeMangaTags(
+          [...parseMangaTags(mangaRow.tags, tagSource), ...(extras.tags || [])],
+          tagSource,
+        ),
       ),
       coverUrl: mangaRow.coverUrl || extras.coverUrl || null,
       sourceChatTitle: extras.sourceChatTitle ?? mangaRow.sourceChatTitle,
       updatedAt: new Date(),
     })
     .where(eq(mangas.id, mangaId));
-  const nextChapterTitle = extras.chapterTitle?.trim();
+  const cleanedChapterTitle = cleanMangaDisplayTitle(extras.chapterTitle);
+  const nextChapterTitle =
+    cleanedChapterTitle && !isPlaceholderMangaTitle(cleanedChapterTitle, extras.sourceKey)
+      ? cleanedChapterTitle.slice(0, 500)
+      : undefined;
   if (nextChapterTitle && extras.chapterId) {
     await executor
       .update(mangaChapters)
       .set({ title: nextChapterTitle, updatedAt: new Date() })
       .where(eq(mangaChapters.id, extras.chapterId));
   }
+  return resolvedSlug;
+}
+
+async function repairExistingMangaMetadata(
+  executor: MangaExecutor,
+  mangaRow: typeof mangas.$inferSelect,
+  chapter: typeof mangaChapters.$inferSelect,
+  input: {
+    title?: string | null;
+    chapterTitle?: string | null;
+    author: string | null;
+    tags: string[];
+    imageUrls: string[];
+    coverUrl: string | null;
+    description: string | null;
+    sourceChatTitle: string | null;
+    sourceKey: string;
+  },
+): Promise<string> {
+  const cleanedIncomingTitle = cleanMangaDisplayTitle(input.title);
+  const hasValidIncomingTitle = Boolean(
+    cleanedIncomingTitle && !isPlaceholderMangaTitle(cleanedIncomingTitle, input.sourceKey),
+  );
+  const mangaTitleWasPlaceholder = isPlaceholderMangaTitle(mangaRow.title, input.sourceKey);
+  const cleanedExistingTitle = cleanMangaDisplayTitle(mangaRow.title);
+  const mangaTitleHadDirtyTail = Boolean(
+    cleanedExistingTitle && cleanedExistingTitle !== mangaRow.title,
+  );
+
+  let nextTitle = mangaRow.title;
+  if (mangaTitleWasPlaceholder && hasValidIncomingTitle) {
+    nextTitle = cleanedIncomingTitle.slice(0, 500);
+  } else if (mangaTitleHadDirtyTail) {
+    nextTitle = cleanedExistingTitle.slice(0, 500);
+  }
+
+  const nextSlug =
+    mangaTitleWasPlaceholder && hasValidIncomingTitle && nextTitle !== mangaRow.title
+      ? await uniqueSlug(executor, slugify(nextTitle), mangaRow.id)
+      : mangaRow.slug;
+  const nextIsPublished =
+    mangaTitleWasPlaceholder && hasValidIncomingTitle && mangaRow.isPublished === 0
+      ? 1
+      : mangaRow.isPublished;
+  const nextAuthor = mangaRow.author?.trim() ? mangaRow.author : input.author || null;
+
+  const tagSource = { ...mangaRow, sourceKey: input.sourceKey };
+  const existingTags = parseMangaTags(mangaRow.tags, tagSource);
+  const mergedTags = normalizeMangaTags([...existingTags, ...input.tags], tagSource);
+  const tagsChanged =
+    mergedTags.length !== existingTags.length ||
+    mergedTags.some((tag, index) => tag !== existingTags[index]);
+  const nextTags = tagsChanged
+    ? mergedTags.length
+      ? JSON.stringify(mergedTags)
+      : mangaRow.tags
+    : mangaRow.tags;
+
+  const nextCoverUrl = mangaRow.coverUrl?.trim()
+    ? mangaRow.coverUrl
+    : input.coverUrl || input.imageUrls[0] || null;
+  const nextDescription = mangaRow.description?.trim()
+    ? mangaRow.description
+    : input.description || null;
+  const nextSourceChatTitle = mangaRow.sourceChatTitle?.trim()
+    ? mangaRow.sourceChatTitle
+    : input.sourceChatTitle || null;
+
+  const mangaChanged =
+    nextTitle !== mangaRow.title ||
+    nextSlug !== mangaRow.slug ||
+    nextIsPublished !== mangaRow.isPublished ||
+    nextAuthor !== mangaRow.author ||
+    nextTags !== mangaRow.tags ||
+    nextCoverUrl !== mangaRow.coverUrl ||
+    nextDescription !== mangaRow.description ||
+    nextSourceChatTitle !== mangaRow.sourceChatTitle;
+
+  if (mangaChanged) {
+    await executor
+      .update(mangas)
+      .set({
+        title: nextTitle,
+        slug: nextSlug,
+        isPublished: nextIsPublished,
+        author: nextAuthor,
+        tags: nextTags,
+        coverUrl: nextCoverUrl,
+        description: nextDescription,
+        sourceChatTitle: nextSourceChatTitle,
+        updatedAt: new Date(),
+      })
+      .where(eq(mangas.id, mangaRow.id));
+    if (tagsChanged || nextIsPublished !== mangaRow.isPublished) {
+      clearTopMangaTagsCache();
+    }
+  }
+
+  const chapterTitleWasPlaceholder =
+    !chapter.title?.trim() || isPlaceholderMangaTitle(chapter.title, input.sourceKey);
+  const cleanedExistingChapterTitle = cleanMangaDisplayTitle(chapter.title);
+  const chapterTitleHadDirtyTail = Boolean(
+    chapter.title && cleanedExistingChapterTitle && cleanedExistingChapterTitle !== chapter.title,
+  );
+  const cleanedIncomingChapterTitle = cleanMangaDisplayTitle(input.chapterTitle);
+  const validIncomingChapterTitle =
+    cleanedIncomingChapterTitle &&
+    !isPlaceholderMangaTitle(cleanedIncomingChapterTitle, input.sourceKey)
+      ? cleanedIncomingChapterTitle
+      : '';
+
+  let nextChapterTitle = chapter.title;
+  if (chapterTitleWasPlaceholder) {
+    const fallbackTitle = validIncomingChapterTitle || (hasValidIncomingTitle ? cleanedIncomingTitle : '');
+    if (fallbackTitle) {
+      nextChapterTitle = fallbackTitle.slice(0, 500);
+    }
+  } else if (chapterTitleHadDirtyTail) {
+    nextChapterTitle = cleanedExistingChapterTitle.slice(0, 500);
+  }
+
+  if (nextChapterTitle !== chapter.title) {
+    await executor
+      .update(mangaChapters)
+      .set({
+        title: nextChapterTitle,
+        updatedAt: new Date(),
+      })
+      .where(eq(mangaChapters.id, chapter.id));
+  }
+
+  return nextSlug;
 }
 
 async function appendMangaChapterPages(
@@ -583,6 +752,7 @@ async function appendMangaChapterPages(
     tags: string[];
     imageUrls: string[];
     coverUrl: string | null;
+    description: string | null;
     sourceChatTitle: string | null;
     sourceKey: string;
   },
@@ -602,14 +772,17 @@ async function appendMangaChapterPages(
   const toAdd = input.imageUrls.filter((url) => url && !seen.has(url));
 
   // 同源再采：图片可能被重新传到图床变成新 URL。页数没有增加时一律视为重复，
-  // 既不追加页面，也不刷新 updatedAt。
+  // 不追加页面；若旧记录为 wnacg:xxxx 等占位符或缺省作者/标签，则顺便回填真实元数据。
   if (toAdd.length === 0 || existingPages.length >= input.imageUrls.length) {
+    const slug = mangaRow
+      ? await repairExistingMangaMetadata(executor, mangaRow, chapter, input)
+      : undefined;
     return {
       status: 'duplicate',
       sourceKey: input.sourceKey,
       mangaId: chapter.mangaId,
       chapterId: chapter.id,
-      slug: mangaRow?.slug,
+      slug,
     };
   }
 
@@ -637,7 +810,7 @@ async function appendMangaChapterPages(
       updatedAt: new Date(),
     })
     .where(eq(mangaChapters.id, chapter.id));
-  await refreshMangaAggregates(executor, chapter.mangaId, {
+  const resolvedSlug = await refreshMangaAggregates(executor, chapter.mangaId, {
     title: input.title,
     chapterTitle: input.chapterTitle,
     chapterId: chapter.id,
@@ -645,12 +818,13 @@ async function appendMangaChapterPages(
     tags: input.tags,
     coverUrl: input.coverUrl,
     sourceChatTitle: input.sourceChatTitle,
+    sourceKey: input.sourceKey,
   });
   return {
     status: 'ok',
     mangaId: chapter.mangaId,
     chapterId: chapter.id,
-    slug: mangaRow?.slug || '',
+    slug: resolvedSlug || mangaRow?.slug || '',
     number: chapter.number,
     pageCount,
   };
@@ -660,7 +834,7 @@ export async function publishMangaChapterInTransaction(
   tx: MangaExecutor,
   input: PublishMangaInput,
 ): Promise<PublishMangaResult> {
-  const title = (cleanMangaDisplayTitle(input.title) || input.title.trim()).slice(0, 500);
+  const cleanedTitle = cleanMangaDisplayTitle(input.title);
   const author = input.author?.trim() ? input.author.trim().slice(0, 255) : null;
   const tags = normalizeMangaTags(input.tags, input);
   const imageUrls = input.imageUrls.map((u) => u.trim()).filter(Boolean);
@@ -671,11 +845,19 @@ export async function publishMangaChapterInTransaction(
     : null;
   const coverUrl = input.coverUrl?.trim() || null;
   const description = input.description?.trim() ? input.description.trim().slice(0, 20_000) : null;
-  const rawChapterTitle = cleanMangaDisplayTitle(input.chapterTitle) || input.chapterTitle?.trim() || '';
+  const cleanedChapterTitle = cleanMangaDisplayTitle(input.chapterTitle);
+  const rawChapterTitle =
+    cleanedChapterTitle && !isPlaceholderMangaTitle(cleanedChapterTitle, sourceKey)
+      ? cleanedChapterTitle
+      : '';
 
-  if (!title || !sourceKey || imageUrls.length === 0) {
+  if (!cleanedTitle || !sourceKey || imageUrls.length === 0) {
     throw new AppError('RESULT_INVALID', 'title, sourceKey and imageUrls are required', 400);
   }
+  if (isPlaceholderMangaTitle(cleanedTitle, sourceKey)) {
+    throw new AppError('RESULT_INVALID', 'title cannot be a sourceKey placeholder', 400);
+  }
+  const title = cleanedTitle.slice(0, 500);
   if (sourceKey.length > 255) {
     throw new AppError('RESULT_INVALID', 'sourceKey exceeds 255 characters', 400);
   }
@@ -715,6 +897,7 @@ export async function publishMangaChapterInTransaction(
       tags,
       imageUrls,
       coverUrl,
+      description,
       sourceChatTitle,
       sourceKey,
     });

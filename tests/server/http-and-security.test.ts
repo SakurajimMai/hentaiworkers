@@ -29,6 +29,8 @@ import {
   PUT as watchProgressPut,
 } from '../../app/api/me/watch-progress/[animeId]/route';
 import { isTransientDbError, withDbRetry } from '../../lib/db';
+import { publishMangaChapterInTransaction } from '../../lib/manga-service';
+import { mangaChapters, mangaPages, mangas } from '../../lib/schema';
 import {
   assertTrustedOrigin,
   isBrowserRequest,
@@ -681,4 +683,232 @@ test('/api/manga/publish enforces Zod bounds, constant-time key + IP failure rat
   assert.equal(scheduledCallbacks.length, 1);
   await scheduledCallbacks[0]!();
   assert.equal(indexNowCalls, 1);
+
+  // 4) Placeholder titles and promo-only titles are rejected with 400 before publishChapter runs
+  for (const badBody of [
+    {
+      title: 'wnacg:416937',
+      sourceKey: 'wnacg:416937',
+      imageUrls: ['https://img.example/1.webp'],
+    },
+    {
+      title: 'wnacg：416937',
+      sourceKey: 'wnacg:416937',
+      imageUrls: ['https://img.example/1.webp'],
+    },
+    {
+      title: 'custom-feed-key-77',
+      sourceKey: 'CUSTOM-FEED-KEY-77',
+      imageUrls: ['https://img.example/1.webp'],
+    },
+    {
+      title: '绅士漫画源：https://www.wnacg.com/photos-index-aid-299908.html ♥️ 点击观看 ♠️',
+      sourceKey: 'tg:299908',
+      imageUrls: ['https://img.example/1.webp'],
+    },
+  ]) {
+    const badRes = await handler(
+      new Request('https://www.ixacg.de/api/manga/publish', {
+        method: 'POST',
+        headers: {
+          'x-manga-publish-key': 'correct-horse-battery-staple',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(badBody),
+      }),
+    );
+    assert.equal(badRes.status, 400);
+    assert.equal(badRes.headers.get('cache-control'), 'no-store');
+  }
+
+  // Promo tails are stripped from payload title/chapterTitle, and placeholder chapterTitle is dropped
+  const cleanedPayload = parsePublishMangaPayload({
+    title:
+      '家庭内NTR～僕以外、全員シてた～(2)「第二話なつこ(姉)」 除我以外的全家人都臣服于黑人留学生的大鸡巴（第二部）（姐篇） 绅士漫画源：https://www.wnacg.com/photos-index-aid-299908.html ♥️ 点击观看 ♠️',
+    chapterTitle: 'wnacg:299908',
+    sourceKey: 'wnacg:299908',
+    imageUrls: ['https://img.example/1.webp'],
+  });
+  assert.equal(
+    cleanedPayload.title,
+    '家庭内NTR～僕以外、全員シてた～(2)「第二話なつこ(姉)」 除我以外的全家人都臣服于黑人留学生的大鸡巴（第二部）（姐篇）',
+  );
+  assert.equal(cleanedPayload.chapterTitle, null);
+});
+
+test('publishMangaChapterInTransaction rejects placeholder titles and auto-repairs existing placeholder rows on duplicate sourceKey', async () => {
+  // 1) Direct transaction call rejects placeholder title with 400 AppError
+  await assert.rejects(
+    () =>
+      publishMangaChapterInTransaction({} as never, {
+        title: 'wnacg:416937',
+        sourceKey: 'wnacg:416937',
+        imageUrls: ['https://image.ixacg.de/file/1.jpg'],
+      }),
+    (err: unknown) => err instanceof AppError && err.status === 400 && err.code === 'RESULT_INVALID',
+  );
+
+  // 2) Duplicate sourceKey with real metadata repairs existing unpublished wnacg:416937 placeholder row
+  const now = new Date('2026-12-23T02:50:41.000Z');
+  let storedManga = {
+    id: 3412,
+    slug: 'wnacg416937',
+    title: 'wnacg:416937',
+    author: null as string | null,
+    tags: '[]' as string | null,
+    description: null as string | null,
+    coverUrl: 'https://image.ixacg.de/file/1.jpg' as string | null,
+    sourceChatId: 'wnacg' as string | null,
+    sourceChatTitle: 'WNACG' as string | null,
+    chapterCount: 1,
+    pageCount: 2,
+    isPublished: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  let storedChapter = {
+    id: 3903,
+    mangaId: 3412,
+    number: 1,
+    title: 'wnacg:416937' as string | null,
+    sourceKey: 'wnacg:416937',
+    pageCount: 2,
+    isPublished: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const storedPages = [
+    { id: 1, chapterId: 3903, index: 0, imageUrl: 'https://image.ixacg.de/file/1.jpg', createdAt: now },
+    { id: 2, chapterId: 3903, index: 1, imageUrl: 'https://image.ixacg.de/file/2.jpg', createdAt: now },
+  ];
+  const collidingSlugs = new Set(['曖昧僕-彼女']);
+  const mangaUpdates: Array<Record<string, unknown>> = [];
+  const chapterUpdates: Array<Record<string, unknown>> = [];
+  let slugLookupCount = 0;
+
+  const mockTx = {
+    select(projection?: Record<string, unknown>) {
+      return {
+        from(table: unknown) {
+          return {
+            where() {
+              if (table === mangaPages) {
+                return {
+                  async orderBy() {
+                    return storedPages;
+                  },
+                };
+              }
+              return {
+                limit() {
+                  if (table === mangas && projection && 'id' in projection) {
+                    slugLookupCount += 1;
+                    const hitsCollision = slugLookupCount === 1 && collidingSlugs.size > 0;
+                    return Promise.resolve(hitsCollision ? [{ id: 3410 }] : []);
+                  }
+                  return {
+                    async for() {
+                      if (table === mangaChapters) return [storedChapter];
+                      if (table === mangas) return [storedManga];
+                      return [];
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    update(table: unknown) {
+      return {
+        set(patch: Record<string, unknown>) {
+          return {
+            async where() {
+              if (table === mangas) {
+                mangaUpdates.push(patch);
+                storedManga = { ...storedManga, ...patch } as typeof storedManga;
+              } else if (table === mangaChapters) {
+                chapterUpdates.push(patch);
+                storedChapter = { ...storedChapter, ...patch } as typeof storedChapter;
+              }
+            },
+          };
+        },
+      };
+    },
+    insert() {
+      throw new Error('duplicate sourceKey repair must not insert new rows');
+    },
+    delete() {
+      throw new Error('unused');
+    },
+    execute() {
+      throw new Error('unused');
+    },
+  };
+
+  const repairResult = await publishMangaChapterInTransaction(mockTx as never, {
+    title: '曖昧な僕ら 彼女はたぶん、これからめちゃくちゃセックスする 绅士漫画源：https://www.wnacg.com/photos-index-aid-416937.html ♥️ 点击观看 ♠️',
+    author: 'ツクヨミ',
+    tags: ['劇情', '長篇', '第1話 [ツクヨミ] 章节预览'],
+    chapterTitle: 'wnacg:416937',
+    sourceKey: 'wnacg:416937',
+    sourceChatId: 'wnacg',
+    sourceChatTitle: 'WNACG',
+    imageUrls: [
+      'https://image.ixacg.de/file/reupload-1.jpg',
+      'https://image.ixacg.de/file/reupload-2.jpg',
+    ],
+  });
+
+  assert.deepEqual(repairResult, {
+    status: 'duplicate',
+    sourceKey: 'wnacg:416937',
+    mangaId: 3412,
+    chapterId: 3903,
+    slug: '曖昧僕-彼女-2',
+  });
+  assert.equal(mangaUpdates.length, 1);
+  assert.equal(
+    storedManga.title,
+    '曖昧な僕ら 彼女はたぶん、これからめちゃくちゃセックスする',
+  );
+  assert.equal(storedManga.slug, '曖昧僕-彼女-2');
+  assert.equal(storedManga.author, 'ツクヨミ');
+  assert.equal(storedManga.tags, JSON.stringify(['劇情', '長篇']));
+  assert.equal(storedManga.isPublished, 1, 'repaired placeholder work must be restored to published');
+  assert.equal(chapterUpdates.length, 1);
+  assert.equal(
+    storedChapter.title,
+    '曖昧な僕ら 彼女はたぶん、これからめちゃくちゃセックスする',
+  );
+
+  // 3) Re-pushing the same already-repaired duplicate performs zero UPDATE writes
+  mangaUpdates.length = 0;
+  chapterUpdates.length = 0;
+  const noopDuplicate = await publishMangaChapterInTransaction(mockTx as never, {
+    title: '曖昧な僕ら 彼女はたぶん、これからめちゃくちゃセックスする',
+    author: 'ツクヨミ',
+    tags: ['劇情', '長篇'],
+    sourceKey: 'wnacg:416937',
+    sourceChatId: 'wnacg',
+    sourceChatTitle: 'WNACG',
+    imageUrls: [
+      'https://image.ixacg.de/file/reupload-1.jpg',
+      'https://image.ixacg.de/file/reupload-2.jpg',
+    ],
+  });
+  assert.equal(noopDuplicate.status, 'duplicate');
+  assert.equal(noopDuplicate.slug, '曖昧僕-彼女-2');
+  assert.equal(mangaUpdates.length, 0);
+  assert.equal(chapterUpdates.length, 0);
+
+  // 4) Migration 0023 cleans promo tails and unpublishes remaining placeholder rows
+  const migration0023 = readFileSync(
+    'drizzle/migrations/0023-clean-placeholder-manga-titles.sql',
+    'utf8',
+  );
+  assert.match(migration0023, /绅士漫画源/);
+  assert.match(migration0023, /SET[\s\S]*?is_published`\s*=\s*0/);
 });

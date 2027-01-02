@@ -66,6 +66,7 @@ console.log('APP_ENCRYPTION_CURRENT_KEY_ID=primary');
 - `drizzle/migrations/0020-anime-views.sql`：真实里番播放统计日表与去重表，并清空爬虫随机播放量种子。
 - `drizzle/migrations/0021-pending-registrations.sql`：必选的待验证注册申请与跨实例 120 秒重发冷却表 `pending_registrations`（无运行时懒建表兜底）。
 - `drizzle/migrations/0022-dedupe-anime-tags.sql`：清理里番标签爬虫噪声（`add`/`remove`）与带括号的重复标签（如 `JK (1)`、`丸子頭 (1)`），归并 `anime_tags` 关联并补齐 `tags_name_uidx` / `anime_tags_anime_tag_uidx` 唯一索引。
+- `drizzle/migrations/0023-clean-placeholder-manga-titles.sql`：清理漫画标题与章节标题末尾的 `绅士漫画源：https://...` 等图源推广尾巴，并将无法回填真实标题的 `wnacg:xxxx` 等源键占位符作品设为 `is_published = 0` 下架隐藏。
 
 仓库当前没有自动 migration runner，Drizzle journal 也不记录这些 SQL 的应用状态。
 `npm run db:push` 会主动失败，防止未经审核直接修改数据库。
@@ -98,6 +99,7 @@ console.log('APP_ENCRYPTION_CURRENT_KEY_ID=primary');
 应用本身不会执行这条语句。
 `0021-pending-registrations.sql` 创建 `pending_registrations` 表，保存邮箱六位验证码通过前的待注册记录与发送冷却时间；应用运行时**不会**自动创建该表，开发库和生产库若缺少该表会导致注册失败（HTTP 500）。
 `0022-dedupe-anime-tags.sql` 删除 `add`/`remove` 噪声标签、剥离半角/全角括号并将同义重复标签归并到规范 `tags.id`，最后通过 `ADD UNIQUE INDEX IF NOT EXISTS` 确保 `tags(name)` 与 `anime_tags(anime_id, tag_id)` 唯一约束生效；执行前建议先备份 `tags` 与 `anime_tags`。
+`0023-clean-placeholder-manga-titles.sql` 剥离 `mangas` / `manga_chapters` 标题及 `slug` 末尾的 `绅士漫画源：https://...` 推广尾巴，并将残留的 `wnacg:xxxx` 等源键占位符漫画设为 `is_published = 0`（后续重采推入真实标题时由发布接口自动回填并恢复上架）；执行前建议先备份 `mangas` 与 `manga_chapters`。
 
 `npm run db:baseline` 是从指定数据库重新导出固定核心表结构的维护工具，不会应用
 schema，也不能替代迁移。需要查看数据库时可以运行 `npm run db:studio`。

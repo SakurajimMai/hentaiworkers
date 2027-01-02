@@ -6,6 +6,10 @@ import { parseJsonObject, resolveClientIp } from '@/lib/server/http/request-guar
 import { mangaIndexNowPaths, notifyIndexNow } from '@/lib/server/seo/notify-indexnow';
 import { getSystemSettingsService } from '@/lib/server/system';
 import {
+  cleanMangaDisplayTitle,
+  isPlaceholderMangaTitle,
+} from '@/lib/manga-tags';
+import {
   isHttpMangaMediaUrl,
   publishMangaChapter,
   type PublishMangaInput,
@@ -69,12 +73,25 @@ export function parsePublishMangaPayload(raw: Record<string, unknown>): PublishM
   if (!sourceKey || imageUrls.length === 0) {
     throw new AppError('RESULT_INVALID', 'title, sourceKey, and imageUrls[] are required', 400);
   }
+  const cleanedTitle = cleanMangaDisplayTitle(body.title);
+  if (!cleanedTitle) {
+    throw new AppError('RESULT_INVALID', 'title is required', 400);
+  }
+  if (isPlaceholderMangaTitle(cleanedTitle, sourceKey)) {
+    throw new AppError('RESULT_INVALID', 'title cannot be a sourceKey placeholder', 400);
+  }
+  const rawChapterTitle = (body.chapterTitle ?? body.chapter_title ?? '')?.trim() || null;
+  const cleanedChapterTitle = rawChapterTitle ? cleanMangaDisplayTitle(rawChapterTitle) : '';
+  const chapterTitle =
+    cleanedChapterTitle && !isPlaceholderMangaTitle(cleanedChapterTitle, sourceKey)
+      ? cleanedChapterTitle
+      : null;
   const coverRaw = (body.coverUrl ?? body.cover_url ?? '')?.trim() || null;
   return {
-    title: body.title,
+    title: cleanedTitle,
     author: (body.author ?? body.author_name ?? '')?.trim() || null,
     tags: body.tags ?? body.tagNames ?? body.tag_names ?? [],
-    chapterTitle: (body.chapterTitle ?? body.chapter_title ?? '')?.trim() || null,
+    chapterTitle,
     sourceKey,
     sourceChatId: (body.sourceChatId ?? body.source_chat_id ?? '')?.trim() || null,
     sourceChatTitle: (body.sourceChatTitle ?? body.source_chat_title ?? '')?.trim() || null,

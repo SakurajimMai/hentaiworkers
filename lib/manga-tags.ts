@@ -9,16 +9,51 @@ export const MAX_MANGA_TAGS = 30;
 const TRAILING_META =
   /(?:\s*(?:原作|角色|艺术家|藝術家|其他|混合|汉化|漢化|译者|譯者)\s*[:：][^\n]*)+$/u;
 
-/** Strip channel template tails like「原作： Order」or empty「原作: 角色:」. */
+const TRAILING_SOURCE_PROMO =
+  /\s*(?:绅士漫画源|紳士漫畫源|漫画源|漫畫源|图源|圖源|来源|來源)\s*[:：]\s*https?:\/\/\S+.*$/iu;
+
+const TRAILING_WATCH_CTA =
+  /(?:\s+(?:(?:[♥❤♠♣♦⭐✨]\uFE0F?|👉|🔗)\s*)*|(?:(?:[♥❤♠♣♦⭐✨]\uFE0F?|👉|🔗)\s*)+)点击观看(?:\s*(?:[♥❤♠♣♦⭐✨]\uFE0F?|👉|🔗))*$/u;
+
+const PLACEHOLDER_SOURCE_TITLE_RE =
+  /^(?:wnacg|jm|18comic|ehentai|exhentai|nhentai|hitomi|pixiv|tg|telegram)\s*[:：]\s*[A-Za-z0-9_:-]+$/iu;
+
+/** Strip channel template tails like「原作： Order」,「绅士漫画源：https://...」, or「♥️ 点击观看 ♠️」. */
 export function cleanMangaDisplayTitle(value: string | null | undefined): string {
   let title = String(value ?? '').replace(/\s+/g, ' ').replace(/^[-_| ]+|[-_| ]+$/g, '');
   if (!title) return '';
   let prev = '';
   while (prev !== title) {
     prev = title;
-    title = title.replace(TRAILING_META, '').replace(/^[-_| ]+|[-_| ]+$/g, '');
+    title = title
+      .replace(TRAILING_SOURCE_PROMO, '')
+      .replace(TRAILING_WATCH_CTA, '')
+      .replace(TRAILING_META, '')
+      .replace(/^[-_| ]+|[-_| ]+$/g, '');
   }
   return title;
+}
+
+/** Detect raw scraper source-key placeholders such as `wnacg:416937` or titles identical to `sourceKey`. */
+export function isPlaceholderMangaTitle(
+  title: string | null | undefined,
+  sourceKey?: string | null,
+): boolean {
+  const raw = String(title ?? '').trim();
+  if (!raw) return false;
+  const cleaned = cleanMangaDisplayTitle(raw) || raw;
+  const normalizedTitle = cleaned.normalize('NFKC').trim();
+  if (
+    PLACEHOLDER_SOURCE_TITLE_RE.test(cleaned) ||
+    PLACEHOLDER_SOURCE_TITLE_RE.test(normalizedTitle)
+  ) {
+    return true;
+  }
+  const normalizedKey = sourceKey?.normalize('NFKC').trim();
+  if (normalizedKey && normalizedTitle.toLowerCase() === normalizedKey.toLowerCase()) {
+    return true;
+  }
+  return false;
 }
 
 function cleanTag(value: string): string {
